@@ -48,7 +48,9 @@
   "theme=light\n" \
   "gfm=true\n" \
   "allow_html=false\n" \
-  "scroll_sync=true\n"
+  "scroll_sync=true\n" \
+  "toc=true\n" \
+  "toc_depth=3\n"
 
 enum
 {
@@ -65,6 +67,8 @@ enum
   PROP_GFM,
   PROP_ALLOW_HTML,
   PROP_SCROLL_SYNC,
+  PROP_TOC,
+  PROP_TOC_DEPTH,
   PROP_LAST
 };
 
@@ -92,6 +96,8 @@ struct _MarkdownConfigPrivate
     GtkWidget *gfm_check;
     GtkWidget *allow_html_check;
     GtkWidget *scroll_sync_check;
+    GtkWidget *toc_check;
+    GtkWidget *toc_depth_spin;
   } widgets;
 };
 
@@ -247,6 +253,16 @@ markdown_config_set_property(GObject *obj, guint prop_id, const GValue *value, G
         g_value_get_boolean(value) ? TRUE : FALSE);
       save_later = TRUE;
       break;
+    case PROP_TOC:
+      g_key_file_set_boolean(conf->priv->kf, "render", "toc",
+        g_value_get_boolean(value) ? TRUE : FALSE);
+      save_later = TRUE;
+      break;
+    case PROP_TOC_DEPTH:
+      g_key_file_set_integer(conf->priv->kf, "render", "toc_depth",
+        (gint) g_value_get_uint(value));
+      save_later = TRUE;
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
       break;
@@ -388,6 +404,17 @@ markdown_config_get_property(GObject *obj, guint prop_id, GValue *value, GParamS
     case PROP_SCROLL_SYNC:
       g_value_set_boolean(value, markdown_config_get_bool(conf, "scroll_sync", TRUE));
       break;
+    case PROP_TOC:
+      g_value_set_boolean(value, markdown_config_get_bool(conf, "toc", TRUE));
+      break;
+    case PROP_TOC_DEPTH:
+    {
+      gint td = markdown_config_get_int(conf, "toc_depth", 3);
+      if (td < 1 || td > 6)
+        td = 3;
+      g_value_set_uint(value, (guint) td);
+      break;
+    }
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
       break;
@@ -445,6 +472,10 @@ markdown_config_class_init(MarkdownConfigClass *klass)
     "Allow raw HTML passthrough in Markdown", FALSE, G_PARAM_READWRITE);
   md_props[PROP_SCROLL_SYNC] = g_param_spec_boolean("scroll-sync", "ScrollSync",
     "Sync preview scroll position with editor", TRUE, G_PARAM_READWRITE);
+  md_props[PROP_TOC] = g_param_spec_boolean("toc", "ShowTOC",
+    "Show table of contents in preview", TRUE, G_PARAM_READWRITE);
+  md_props[PROP_TOC_DEPTH] = g_param_spec_uint("toc-depth", "TOCDepth",
+    "Maximum heading level in table of contents (1-6)", 1, 6, 3, G_PARAM_READWRITE);
 
   markdown_install_class_properties(g_object_class, PROP_LAST, md_props);
 }
@@ -576,7 +607,8 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
     MarkdownConfigViewPos view_pos;
     gint theme_idx;
     const gchar *theme_str;
-    gboolean gfm_on, allow_html_on, scroll_sync_on;
+    gboolean gfm_on, allow_html_on, scroll_sync_on, toc_on;
+    gint toc_depth;
 
     view_pos = pos_sidebar ? MARKDOWN_CONFIG_VIEW_POS_SIDEBAR : MARKDOWN_CONFIG_VIEW_POS_MSGWIN;
 
@@ -608,6 +640,10 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
     gfm_on = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(conf->priv->widgets.gfm_check));
     allow_html_on = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(conf->priv->widgets.allow_html_check));
     scroll_sync_on = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(conf->priv->widgets.scroll_sync_check));
+    toc_on = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(conf->priv->widgets.toc_check));
+    toc_depth = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(conf->priv->widgets.toc_depth_spin));
+    if (toc_depth < 1 || toc_depth > 6)
+      toc_depth = 3;
 
     g_object_set(conf,
                  "font-name", fnt,
@@ -622,6 +658,8 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
                  "gfm", gfm_on,
                  "allow-html", allow_html_on,
                  "scroll-sync", scroll_sync_on,
+                 "toc", toc_on,
+                 "toc-depth", (guint) toc_depth,
                  NULL);
 
     /* 立即把含 [render] 的配置写回 markdown.conf，避免依赖后续 idle */
@@ -645,7 +683,8 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
   GtkWidget *table, *label, *hbox, *wid;
   gchar *tmpl_file=NULL, *fnt=NULL, *code_fnt=NULL, *bg=NULL, *fg=NULL, *theme_s=NULL;
   guint view_pos=0, fnt_sz=0, code_fnt_sz=0;
-  gboolean gfm_on=TRUE, allow_html_on=FALSE, scroll_sync_on=TRUE;
+  gboolean gfm_on=TRUE, allow_html_on=FALSE, scroll_sync_on=TRUE, toc_on=TRUE;
+  guint toc_depth=3;
 
   g_object_get(conf,
                "view-pos", &view_pos,
@@ -660,9 +699,11 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
                "gfm", &gfm_on,
                "allow-html", &allow_html_on,
                "scroll-sync", &scroll_sync_on,
+               "toc", &toc_on,
+               "toc-depth", &toc_depth,
                NULL);
 
-  table = markdown_gtk_table_new(10, 2, FALSE);
+  table = markdown_gtk_table_new(12, 2, FALSE);
   markdown_gtk_table_set_col_spacing(MARKDOWN_GTK_TABLE(table), 6);
   markdown_gtk_table_set_row_spacing(MARKDOWN_GTK_TABLE(table), 6);
 
@@ -825,6 +866,29 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 9, 10, GTK_FILL | GTK_EXPAND, GTK_FILL);
   }
 
+  { /* SHOW TOC -> [render] toc */
+    label = gtk_label_new(_("Show TOC:"));
+    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 10, 11, GTK_FILL, GTK_FILL);
+
+    wid = gtk_check_button_new_with_label(_("Show TOC (table of contents)"));
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(wid), toc_on);
+    conf->priv->widgets.toc_check = wid;
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 10, 11, GTK_FILL | GTK_EXPAND, GTK_FILL);
+  }
+
+  { /* TOC DEPTH -> [render] toc_depth (1-6) */
+    label = gtk_label_new(_("TOC depth:"));
+    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 11, 12, GTK_FILL, GTK_FILL);
+
+    wid = gtk_spin_button_new_with_range(1.0, 6.0, 1.0);
+    gtk_spin_button_set_digits(GTK_SPIN_BUTTON(wid), 0);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(wid), (gdouble) toc_depth);
+    conf->priv->widgets.toc_depth_spin = wid;
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 11, 12, GTK_FILL | GTK_EXPAND, GTK_FILL);
+  }
+
   conf->priv->dlg_handle = g_signal_connect_swapped(dialog, "response",
     G_CALLBACK(on_dialog_response), conf);
 
@@ -919,5 +983,31 @@ markdown_config_set_str(MarkdownConfig *conf, const gchar *key, const gchar *val
   if (!conf->priv->kf)
     return;
   g_key_file_set_string(conf->priv->kf, "render", key, value ? value : "");
+  schedule_config_save(conf);
+}
+
+gint
+markdown_config_get_int(MarkdownConfig *conf, const gchar *key, gint def)
+{
+  GError *error = NULL;
+  gint v;
+  g_return_val_if_fail(MARKDOWN_IS_CONFIG(conf), def);
+  if (!conf->priv->kf || !key)
+    return def;
+  v = g_key_file_get_integer(conf->priv->kf, "render", key, &error);
+  if (error) {
+    g_error_free(error);
+    return def;
+  }
+  return v;
+}
+
+void
+markdown_config_set_int(MarkdownConfig *conf, const gchar *key, gint value)
+{
+  g_return_if_fail(MARKDOWN_IS_CONFIG(conf) && key != NULL);
+  if (!conf->priv->kf)
+    return;
+  g_key_file_set_integer(conf->priv->kf, "render", key, value);
   schedule_config_save(conf);
 }

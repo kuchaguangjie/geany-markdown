@@ -356,5 +356,160 @@ has   p4-default-basename "$plugin_src" 'g_path_get_basename'
 has   p4-default-ext      "$plugin_src" 'g_strconcat(base, ".html", NULL)'
 has   p4-default-ch-name  "$plugin_src" 'gtk_file_chooser_set_current_name'
 
+# --- P7 预览复制/全选与右键菜单 ---
+has   p7-exec-cmd         "$viewer_src" 'webkit_web_view_execute_editing_command'
+has   p7-cmd-copy         "$viewer_src" 'WEBKIT_EDITING_COMMAND_COPY'
+has   p7-cmd-selall       "$viewer_src" 'WEBKIT_EDITING_COMMAND_SELECT_ALL'
+has   p7-ctrl-mask        "$viewer_src" 'GDK_CONTROL_MASK'
+has   p7-focus-check      "$viewer_src" 'gtk_widget_is_focus'
+has   p7-ctx-menu         "$viewer_src" '"context-menu"'
+has   p7-ctx-copy-item    "$viewer_src" '"Copy"'
+has   p7-ctx-selall-item  "$viewer_src" '"Select All"'
+has   p7-ctx-sensitive   "$viewer_src" 'gtk_widget_set_sensitive'
+init_fn=$(awk '/md_plugin_init\(GeanyPlugin \*plugin/,/^}/' plugin/plugin.c)
+has   p7-keypress-in-init "$init_fn" '"key-press-event"'
+has   p7-keypress-cb-init "$init_fn" 'on_viewer_key_press'
+has   p7-keypress-gconn   "$init_fn" 'g_signal_connect(viewer, "key-press-event"'
+
+# --- P8 TOC 开关 + 深度（CLI --no-toc / --toc 互斥覆盖 + 配置路径源码检查） ---
+toc_doc=$(printf '# H1\n\n[TOC]\n\n## H2\n\n### H3\n')
+nt_frag=$(printf '%s' "$toc_doc" | "$BIN" --no-toc)
+hasnt p8-no-toc-frag-nav  "$nt_frag" '<nav class="toc">'
+has   p8-no-toc-keeps-id  "$nt_frag" '<h3 id="h3">'
+nt_tmpl="$TMPD/p8-toc-tmpl.html"
+printf '<html><head><title>@@title@@</title></head><body>@@toc@@<main>@@markdown@@</main></body></html>' > "$nt_tmpl"
+nt_full=$(printf '%s' "$toc_doc" | "$BIN" --standalone --no-toc --template "$nt_tmpl")
+hasnt p8-no-toc-no-nav    "$nt_full" '<nav class="toc">'
+hasnt p8-no-toc-no-atph   "$nt_full" '@@toc@@'
+has   p8-no-toc-main      "$nt_full" '<main><h1'
+nt_def=$(printf '%s' "$toc_doc" | "$BIN" --standalone --no-toc --theme dark)
+hasnt p8-def-tmpl-no-nav  "$nt_def" '<nav class="toc">'
+hasnt p8-def-tmpl-no-at   "$nt_def" '@@toc@@'
+o_a=$(printf '%s' "$toc_doc" | "$BIN" --standalone --toc --no-toc)
+o_b=$(printf '%s' "$toc_doc" | "$BIN" --standalone --no-toc --toc)
+hasnt p8-then-notoc-off   "$o_a" '<nav class="toc">'
+has   p8-notoc-then-toc   "$o_b" '<nav class="toc">'
+fm_notoc=$(printf -- '---\ntitle: T\ntoc: true\n---\n# H\n' | "$BIN" --standalone --no-toc)
+hasnt p8-notoc-over-fm    "$fm_notoc" '<nav class="toc">'
+has   p8-help-no-toc      "$help_out" '--no-toc'
+d2_cli=$(printf '%s' "$toc_doc" | "$BIN" --toc --toc-depth 2)
+has   p8-td2-cli-h2       "$d2_cli" 'href="#h2"'
+hasnt p8-td2-cli-no-h3    "$d2_cli" 'href="#h3"'
+has   p8-td2-cli-h3id     "$d2_cli" '<h3 id="h3">'
+
+has   p8-conf-toc-key     "$conf_src" '"render", "toc"'
+has   p8-conf-td-key      "$conf_src" '"render", "toc_depth"'
+has   p8-conf-toc-label   "$conf_src" 'Show TOC'
+has   p8-conf-td-label    "$conf_src" 'TOC depth'
+has   p8-conf-spin        "$conf_src" 'gtk_spin_button_new_with_range'
+has   p8-conf-toc-wid     "$conf_src" 'widgets.toc_check'
+has   p8-conf-td-wid      "$conf_src" 'widgets.toc_depth_spin'
+has   p8-dlg-set-toc      "$conf_src" '"toc", toc_on'
+has   p8-dlg-set-td       "$conf_src" '"toc-depth", (guint) toc_depth'
+has   p8-view-read-toc    "$viewer_src" 'markdown_config_get_bool(self->priv->conf, "toc", TRUE)'
+has   p8-view-read-td     "$viewer_src" 'markdown_config_get_int(self->priv->conf, "toc_depth", 3)'
+has   p8-view-depth-opt   "$viewer_src" 'MD_OPT_TOC_DEPTH(toc_depth)'
+has   p8-view-notoc-opt   "$viewer_src" 'MD_OPT_NO_TOC'
+hasnt p8-view-no-hardcode "$viewer_src" 'opts = MD_OPT_HIGHLIGHT | MD_OPT_TOC'
+
+# --- P9 安装与发布（Makefile install/uninstall 与 install.sh 在隔离临时目录实测） ---
+has p9-makefile-install-target "$(cat Makefile)" 'install: $(PLUGIN)'
+has p9-makefile-uninstall-target "$(cat Makefile)" 'uninstall:'
+has p9-install-sh-set-e "$(grep '^set -e' install.sh || true)" 'set -e'
+[ -x install.sh ] && ok || bad "install.sh should be executable (chmod +x)"
+expect_rc install-sh-help 0 bash install.sh --help
+expect_rc install-sh-bad-arg 2 bash install.sh --bogus-flag
+
+# 保存真实 home 下 Geany 配置状态，确认测试完全不碰真实 home
+REAL_HOME="$(cd ~ && pwd)"
+real_conf_before=""
+for f in "$REAL_HOME/.config/geany/geany.conf" "$REAL_HOME/.config/geany/session.conf"; do
+    if [ -f "$f" ]; then
+        real_conf_before="$real_conf_before$(sha256sum "$f")"
+    else
+        real_conf_before="$real_conf_before:absent:$f"
+    fi
+done
+
+pkg_tree="$TMPD/pkg-tree"
+fake_home="$TMPD/pkg-home"
+mkdir -p "$pkg_tree" "$fake_home/.config/geany"
+cp -r Makefile install.sh core cli plugin vendor "$pkg_tree/"
+# 预置一个“已编译好”的 build/markdown.so（时间戳晚于源码，make plugin 不会重编，便于无 GTK 环境测安装逻辑）
+mkdir -p "$pkg_tree/build"
+printf 'placeholder markdown.so for packaging test\n' > "$pkg_tree/build/markdown.so"
+touch "$pkg_tree/build/markdown.so"
+
+cat > "$fake_home/.config/geany/geany.conf" <<'EOF'
+[geany]
+load_plugins_dummy=0
+
+[plugins]
+load_plugins=false
+active_plugins=other.so;foo.so
+
+[files]
+keep=123
+EOF
+cat > "$fake_home/.config/geany/session.conf" <<'EOF'
+[ui]
+sidebar=1
+EOF
+
+mk_out=$(make -C "$pkg_tree" install PREFIX="$TMPD/gm-make" 2>&1)
+[ -f "$TMPD/gm-make/lib/geany/plugins/markdown.so" ] && ok || bad "make install did not install markdown.so into \$(PREFIX)/lib/geany/plugins/"
+has p9-make-install-path  "$mk_out" "lib/geany/plugins"
+has p9-make-print-cpath   "$mk_out" 'custom_plugin_path='
+has p9-make-print-active  "$mk_out" 'active_plugins='
+has p9-make-print-load    "$mk_out" 'load_plugins=true'
+make -C "$pkg_tree" uninstall PREFIX="$TMPD/gm-make" >/dev/null 2>&1 || true
+[ ! -e "$TMPD/gm-make/lib/geany/plugins/markdown.so" ] && ok || bad "make uninstall did not remove markdown.so"
+
+gm_prefix="$TMPD/gmtest"
+sh_out=$(env -u XDG_CONFIG_HOME HOME="$fake_home" bash "$pkg_tree/install.sh" --prefix "$gm_prefix" 2>&1)
+sh_rc=$?
+[ "$sh_rc" -eq 0 ] && ok || { bad "install.sh exited rc=$sh_rc"; printf '%s\n' "$sh_out"; }
+[ -f "$gm_prefix/lib/geany/plugins/markdown.so" ] && ok || bad "install.sh did not install markdown.so to --prefix"
+
+g_conf="$fake_home/.config/geany/geany.conf"
+s_conf="$fake_home/.config/geany/session.conf"
+for f in "$g_conf" "$s_conf"; do
+    has "p9-conf-load-$f"   "$(cat "$f")" 'load_plugins=true'
+    has "p9-conf-cpath-$f"  "$(cat "$f")" "custom_plugin_path=$gm_prefix/lib/geany/plugins"
+    has "p9-conf-active-$f" "$(cat "$f")" 'markdown.so'
+done
+has p9-geany-preserve-other "$(cat "$g_conf")" 'other.so'
+has p9-geany-preserve-foo   "$(cat "$g_conf")" 'foo.so'
+has p9-geany-preserve-sec   "$(cat "$g_conf")" 'keep=123'
+
+bak_cnt=$(ls "$fake_home/.config/geany/"*.bak.* 2>/dev/null | wc -l | tr -d ' ')
+[ "$bak_cnt" -ge 2 ] && ok || bad "install.sh did not create timestamped backups (found $bak_cnt)"
+
+# 幂等性：再跑一次（走 XDG_CONFIG_HOME 分支）不出现重复 active_plugins 键或重复 markdown.so
+env XDG_CONFIG_HOME="$fake_home/.config" HOME="$fake_home" bash "$pkg_tree/install.sh" --prefix "$gm_prefix" >/dev/null 2>&1
+ap_lines_g=$(grep -c '^active_plugins=' "$g_conf" || true)
+md_count_g=$(grep '^active_plugins=' "$g_conf" | tr ';' '\n' | grep -c '^markdown\.so$' || true)
+ap_lines_s=$(grep -c '^active_plugins=' "$s_conf" || true)
+[ "$ap_lines_g" = "1" ] && [ "$ap_lines_s" = "1" ] && [ "$md_count_g" = "1" ] && ok \
+    || bad "install.sh not idempotent: active_lines(g=$ap_lines_g s=$ap_lines_s) md_count=$md_count_g"
+
+# 卸载：markdown.so 删除、active_plugins 去掉 markdown.so 但保留其他插件
+env -u XDG_CONFIG_HOME HOME="$fake_home" bash "$pkg_tree/install.sh" --prefix "$gm_prefix" --uninstall >/dev/null 2>&1
+[ ! -e "$gm_prefix/lib/geany/plugins/markdown.so" ] && ok || bad "install.sh --uninstall left markdown.so"
+hasnt p9-uninstall-no-md-g "$(cat "$g_conf")" 'markdown.so'
+hasnt p9-uninstall-no-md-s "$(cat "$s_conf")" 'markdown.so'
+has   p9-uninstall-keep-o  "$(cat "$g_conf")" 'other.so'
+
+# 确认真实 home 配置没有被测试改动
+real_conf_after=""
+for f in "$REAL_HOME/.config/geany/geany.conf" "$REAL_HOME/.config/geany/session.conf"; do
+    if [ -f "$f" ]; then
+        real_conf_after="$real_conf_after$(sha256sum "$f")"
+    else
+        real_conf_after="$real_conf_after:absent:$f"
+    fi
+done
+[ "$real_conf_before" = "$real_conf_after" ] && ok || bad "install tests modified REAL home Geany config!"
+
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

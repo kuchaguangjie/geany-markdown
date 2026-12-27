@@ -6,7 +6,7 @@
 #define PACKAGE "geany-markdown"
 #define VERSION "2.0"
 #define LOCALEDIR "/usr/share/locale"
-#define MD2HTML_VERSION "0.4.0"
+#define MD2HTML_VERSION "0.4.1"
 
 #ifndef MARKDOWN_DOC_DIR
 #define MARKDOWN_DOC_DIR "/home/eric/.config/geany/plugins/markdown"

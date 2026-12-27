@@ -11,6 +11,7 @@
 #define MD_OPT_SAFE      0x2u  /* 禁用原始 HTML（转义成文本） */
 #define MD_OPT_HIGHLIGHT 0x4u  /* 代码块轻量着色（.tok-kw/.tok-str/.tok-com） */
 #define MD_OPT_TOC       0x8u  /* 生成 TOC 并把正文里独立一行 [TOC] 替换成目录 */
+#define MD_OPT_NO_TOC    0x10u /* 显式禁用 TOC：不填 @@toc@@（置空串），正文 [TOC] 也不生成目录 */
 
 /* 主题 */
 #define MD_THEME_LIGHT 0
@@ -26,10 +27,12 @@
 
 char *md_render_html(const char *text, size_t len);
 
-/* 同上，可选选项（支持 MD_OPT_TOC_DEPTH(n) 设置 TOC 深度）。toc_out 非 NULL 时把生成的 TOC HTML
- * 写进去（调用方 free）：所选深度内没有标题时为 NULL；正文没有 [TOC] 占位且未启用 MD_OPT_TOC 时也是 NULL。
+/* 同上，可选选项（支持 MD_OPT_TOC_DEPTH(n) 设置 TOC 深度，MD_OPT_NO_TOC 彻底关闭目录）。
+ * toc_out 非 NULL 时把生成的 TOC HTML 写进去（调用方 free）：TOC 禁用或所选深度内没有标题时
+ * 为 NULL；正文没有 [TOC] 占位且未启用 MD_OPT_TOC 时也是 NULL。
  * 文档若以独立一行 `---` 开头且存在结束行 `---`（或 `...`），按 YAML front matter 解析：
- * 不进正文；其中 `toc` 布尔值覆盖 MD_OPT_TOC（`title` 在 md_render_document_ex 中生效）。 */
+ * 不进正文；其中 `toc` 布尔值覆盖 MD_OPT_TOC（显式 MD_OPT_NO_TOC 优先于 front matter `toc: true`），
+ * `title` 在 md_render_document_ex 中生效。 */
 char *md_render_html_ex(const char *text, size_t len, unsigned opts, char **toc_out);
 
 /* 把片段套进模板。template_text 为 NULL 时用内置默认模板。

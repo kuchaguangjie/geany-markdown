@@ -51,6 +51,7 @@ static void on_document_save(GObject *obj, GeanyDocument *doc, MarkdownViewer *v
 static void on_document_filetype_set(GObject *obj, GeanyDocument *doc, GeanyFiletype *ft_old, MarkdownViewer *viewer);
 static void on_view_pos_notify(GObject *obj, GParamSpec *pspec, MarkdownViewer *viewer);
 static void on_export_as_html_activate(GtkMenuItem *item, MarkdownViewer *viewer);
+static gboolean on_viewer_key_press(GtkWidget *widget, GdkEventKey *event, gpointer data);
 
 /* Plugin entry point on activation. */
 static gboolean md_plugin_init(GeanyPlugin *plugin, gpointer data)
@@ -72,6 +73,8 @@ static gboolean md_plugin_init(GeanyPlugin *plugin, gpointer data)
   g_free(conf_fn);
 
   viewer = markdown_viewer_new(conf);
+  /* Ctrl+C / Ctrl+A 只连接在预览 webview 上（不影响编辑器快捷键），webview 有焦点时拦截 */
+  g_signal_connect(viewer, "key-press-event", G_CALLBACK(on_viewer_key_press), NULL);
   /* store as global for plugin_cleanup() */
   g_viewer = MARKDOWN_VIEWER(viewer);
   view_pos = markdown_config_get_view_pos(conf);
@@ -259,6 +262,15 @@ schedule_scroll_sync(MarkdownViewer *viewer)
   }
 }
 
+/* 预览区按键：仅 Ctrl+C / Ctrl+A 交给 viewer 执行编辑命令并返回 TRUE 截停（不往 Geany 主窗口传播）。 */
+static gboolean on_viewer_key_press(GtkWidget *widget, GdkEventKey *event, gpointer data)
+{
+  (void) data;
+  if (!MARKDOWN_IS_VIEWER(widget))
+    return FALSE;
+  return markdown_viewer_key_press(MARKDOWN_VIEWER(widget), event);
+}
+
 /* Queue update of the markdown preview on editor text change. */
 static gboolean on_editor_notify(GObject *obj, GeanyEditor *editor,
   SCNotification *notif, MarkdownViewer *viewer)
@@ -441,7 +453,7 @@ void geany_load_module(GeanyPlugin *plugin)
   /* metadata */
   plugin->info->name = "Markdown";
   plugin->info->description = _("Real-time Markdown preview");
-  plugin->info->version = "0.4.0";
+  plugin->info->version = "0.4.1";
   plugin->info->author = "Matthew Brush <mbrush@codebrainz.ca>";
 
   /* entry points */

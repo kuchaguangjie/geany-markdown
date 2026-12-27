@@ -23,6 +23,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <gtk/gtk.h>
+#include <gdk/gdkkeysyms.h>
 #include <webkit2/webkit2.h>
 #include <geanyplugin.h>
 #include "markdown_render.h"
@@ -51,9 +52,17 @@ struct _MarkdownViewerPrivate
   gchar enc[MD_ENC_MAX];
   gdouble vscroll_pos;
   gdouble hscroll_pos;
+  GtkWidget *ctx_menu;
+  GtkWidget *ctx_copy_item;
+  GtkWidget *ctx_select_all_item;
+  GtkWidget *ctx_copy_plain_item;
+  gulong context_menu_handle;
 };
 
 static void markdown_viewer_finalize (GObject *object);
+static gboolean on_webview_context_menu (WebKitWebView *web_view,
+  WebKitContextMenu *wmenu, GdkEvent *event, WebKitHitTestResult *hit_test_result,
+  gpointer user_data);
 
 static GParamSpec *viewer_props[N_PROPERTIES] = { NULL };
 
@@ -191,13 +200,183 @@ markdown_viewer_finalize(GObject *object)
     g_string_free(self->priv->text, TRUE);
     self->priv->text = NULL;
   }
+  if (self->priv->context_menu_handle != 0) {
+    g_signal_handler_disconnect(self, self->priv->context_menu_handle);
+    self->priv->context_menu_handle = 0;
+  }
+  if (self->priv->ctx_menu != NULL) {
+    gtk_widget_destroy(self->priv->ctx_menu);
+    self->priv->ctx_menu = NULL;
+  }
   G_OBJECT_CLASS(markdown_viewer_parent_class)->finalize(object);
+}
+
+static void
+on_ctx_copy_activate(GtkMenuItem *item, gpointer data)
+{
+  MarkdownViewer *self = MARKDOWN_VIEWER(data);
+  (void) item;
+  if (MARKDOWN_IS_VIEWER(self))
+    webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(self),
+                                            WEBKIT_EDITING_COMMAND_COPY);
+}
+
+static void
+on_ctx_select_all_activate(GtkMenuItem *item, gpointer data)
+{
+  MarkdownViewer *self = MARKDOWN_VIEWER(data);
+  (void) item;
+  if (MARKDOWN_IS_VIEWER(self))
+    webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(self),
+                                            WEBKIT_EDITING_COMMAND_SELECT_ALL);
+}
+
+static void
+on_copy_plain_js_done(GObject *source, GAsyncResult *res, gpointer data)
+{
+  GError *error = NULL;
+  JSCValue *val;
+
+  (void) source;
+  val = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(data), res, &error);
+  if (val != NULL && error == NULL) {
+    gchar *txt = jsc_value_to_string(val);
+    if (txt != NULL) {
+      gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), txt, -1);
+      g_free(txt);
+    }
+  }
+  if (error != NULL)
+    g_error_free(error);
+  if (val != NULL)
+    g_object_unref(val);
+  g_object_unref(data); /* 对应发起调用时持有的 viewer 引用 */
+}
+
+static void
+on_ctx_copy_plain_activate(GtkMenuItem *item, gpointer data)
+{
+  MarkdownViewer *self = MARKDOWN_VIEWER(data);
+  (void) item;
+  if (!MARKDOWN_IS_VIEWER(self))
+    return;
+  webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(self),
+      "window.getSelection ? window.getSelection().toString() : ''", -1,
+      NULL, NULL, NULL, on_copy_plain_js_done, g_object_ref(self));
+}
+
+static void
+ensure_context_menu(MarkdownViewer *self)
+{
+  if (self->priv->ctx_menu != NULL)
+    return;
+
+  self->priv->ctx_menu = gtk_menu_new();
+  self->priv->ctx_copy_item = gtk_menu_item_new_with_label("Copy");
+  self->priv->ctx_select_all_item = gtk_menu_item_new_with_label("Select All");
+  self->priv->ctx_copy_plain_item = gtk_menu_item_new_with_label("Copy as Plain Text");
+
+  gtk_menu_shell_append(GTK_MENU_SHELL(self->priv->ctx_menu), self->priv->ctx_copy_item);
+  gtk_menu_shell_append(GTK_MENU_SHELL(self->priv->ctx_menu), self->priv->ctx_select_all_item);
+  gtk_menu_shell_append(GTK_MENU_SHELL(self->priv->ctx_menu), self->priv->ctx_copy_plain_item);
+
+  gtk_widget_show(self->priv->ctx_copy_item);
+  gtk_widget_show(self->priv->ctx_select_all_item);
+  gtk_widget_show(self->priv->ctx_copy_plain_item);
+
+  g_signal_connect(self->priv->ctx_copy_item, "activate",
+                   G_CALLBACK(on_ctx_copy_activate), self);
+  g_signal_connect(self->priv->ctx_select_all_item, "activate",
+                   G_CALLBACK(on_ctx_select_all_activate), self);
+  g_signal_connect(self->priv->ctx_copy_plain_item, "activate",
+                   G_CALLBACK(on_ctx_copy_plain_activate), self);
+}
+
+static gboolean
+context_menu_has_selection(WebKitContextMenu *wmenu)
+{
+  GList *items, *l;
+
+  if (wmenu == NULL)
+    return TRUE;
+
+  items = webkit_context_menu_get_items(wmenu);
+  for (l = items; l != NULL; l = l->next) {
+    WebKitContextMenuItem *it = WEBKIT_CONTEXT_MENU_ITEM(l->data);
+    if (it == NULL)
+      continue;
+    if (webkit_context_menu_item_get_action(it) == WEBKIT_CONTEXT_MENU_ACTION_COPY) {
+      /* WebKit 默认菜单的 Copy 项在无文本选区时自身就是灰的，直接复用该状态 */
+      return gtk_widget_get_sensitive(GTK_WIDGET(it));
+    }
+  }
+  return TRUE;
+}
+
+static gboolean
+on_webview_context_menu(WebKitWebView *web_view,
+                        WebKitContextMenu *wmenu,
+                        GdkEvent *event,
+                        WebKitHitTestResult *hit_test_result,
+                        gpointer user_data)
+{
+  MarkdownViewer *self = MARKDOWN_VIEWER(web_view);
+  gboolean has_sel;
+
+  (void) hit_test_result;
+  (void) user_data;
+  if (!MARKDOWN_IS_VIEWER(self))
+    return FALSE;
+
+  ensure_context_menu(self);
+  has_sel = context_menu_has_selection(wmenu);
+  /* 无选区时 Copy / Copy as Plain Text 置灰；Select All 本来就是在无选区时要用 */
+  gtk_widget_set_sensitive(self->priv->ctx_copy_item, has_sel);
+  gtk_widget_set_sensitive(self->priv->ctx_copy_plain_item, has_sel);
+  gtk_widget_set_sensitive(self->priv->ctx_select_all_item, TRUE);
+
+  gtk_menu_popup_at_pointer(GTK_MENU(self->priv->ctx_menu), event);
+  return TRUE;
+}
+
+gboolean
+markdown_viewer_key_press(MarkdownViewer *self, GdkEventKey *event)
+{
+  GtkWidget *w;
+
+  g_return_val_if_fail(MARKDOWN_IS_VIEWER(self), FALSE);
+  if (event == NULL)
+    return FALSE;
+
+  w = GTK_WIDGET(self);
+  /* 双重保险：只在预览 webview 有焦点且按 Ctrl 时处理，绝不影响编辑器的 Ctrl+C / Ctrl+A */
+  if (!gtk_widget_is_focus(w) && !gtk_widget_has_focus(w))
+    return FALSE;
+  if (!(event->state & GDK_CONTROL_MASK))
+    return FALSE;
+
+  switch (event->keyval) {
+    case GDK_KEY_c:
+    case GDK_KEY_C:
+      webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(self),
+                                              WEBKIT_EDITING_COMMAND_COPY);
+      return TRUE;
+    case GDK_KEY_a:
+    case GDK_KEY_A:
+      webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(self),
+                                              WEBKIT_EDITING_COMMAND_SELECT_ALL);
+      return TRUE;
+    default:
+      return FALSE;
+  }
 }
 
 static void
 markdown_viewer_init(MarkdownViewer *self)
 {
   self->priv = G_TYPE_INSTANCE_GET_PRIVATE(self, MARKDOWN_TYPE_VIEWER, MarkdownViewerPrivate);
+  self->priv->context_menu_handle =
+    g_signal_connect(self, "context-menu", G_CALLBACK(on_webview_context_menu), NULL);
 }
 
 
@@ -389,22 +568,33 @@ on_webview_load_changed(MarkdownViewer  *self,
   }
 }
 
-/* 从 conf 的 [render] 段读取渲染选项（theme/gfm/allow_html），供预览与导出共用。 */
+/* 从 conf 的 [render] 段读取渲染选项（theme/gfm/allow_html/toc/toc_depth），供预览与导出共用。 */
 static unsigned
 viewer_render_opts(MarkdownViewer *self, int *theme_out)
 {
-  unsigned opts = MD_OPT_HIGHLIGHT | MD_OPT_TOC;
-  gboolean gfm = TRUE, allow_html = FALSE;
+  unsigned opts = MD_OPT_HIGHLIGHT;
+  gboolean gfm = TRUE, allow_html = FALSE, toc_on = TRUE;
+  gint toc_depth = 3;
   gchar *theme_s = NULL;
   int theme = MD_THEME_LIGHT;
 
   if (self->priv->conf) {
     gfm = markdown_config_get_bool(self->priv->conf, "gfm", TRUE);
     allow_html = markdown_config_get_bool(self->priv->conf, "allow_html", FALSE);
+    toc_on = markdown_config_get_bool(self->priv->conf, "toc", TRUE);
+    toc_depth = markdown_config_get_int(self->priv->conf, "toc_depth", 3);
     theme_s = markdown_config_get_str(self->priv->conf, "theme", "light");
   }
   theme = g_strcmp0(theme_s, "dark") == 0 ? MD_THEME_DARK : MD_THEME_LIGHT;
   g_free(theme_s);
+  if (toc_depth < 1 || toc_depth > 6)
+    toc_depth = 3;
+
+  if (toc_on)
+    opts |= MD_OPT_TOC;
+  else
+    opts |= MD_OPT_NO_TOC;
+  opts |= MD_OPT_TOC_DEPTH(toc_depth);
 
   if (gfm)
     opts |= MD_OPT_GFM;
@@ -444,8 +634,9 @@ markdown_viewer_get_html(MarkdownViewer *self)
 }
 
 /* 导出用完整 HTML 文档：直接走 core 的 md_render_document_ex（默认模板 = md2html --standalone
- * 默认模板），同一主题、同一 GFM/清洗/着色选项与 TOC（@@toc@@ 和正文 [TOC] 替换），
- * 因此与 `md2html --standalone --toc --theme <theme> [--no-gfm] [--allow-html]` 输出一致。 */
+ * 默认模板），同一主题、同一 GFM/清洗/着色/TOC 开关与深度选项，
+ * 因此与 `md2html --standalone (--toc|--no-toc) --toc-depth <d> --theme <theme> [--no-gfm] [--allow-html]`
+ * 输出一致（toc=false 时 @@toc@@ 置空串、正文 [TOC] 也不生成目录）。 */
 gchar *
 markdown_viewer_get_export_html(MarkdownViewer *self)
 {

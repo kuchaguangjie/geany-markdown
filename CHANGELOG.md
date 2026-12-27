@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.4.1
+
+- **P7 预览复制/全选与右键菜单**：`md_plugin_init` 在预览 WebView 上单独连接 `key-press-event`（`on_viewer_key_press` → `markdown_viewer_key_press`），仅在 webview 有焦点且按 Ctrl 时执行 `webkit_web_view_execute_editing_command`（`Ctrl+C` → `WEBKIT_EDITING_COMMAND_COPY`，`Ctrl+A` → `WEBKIT_EDITING_COMMAND_SELECT_ALL`）并返回 `TRUE` 截停向主窗口加速器传播，不影响编辑器快捷键。预览 `"context-menu"` 信号弹出 `GtkMenu`（`Copy`、`Select All`、`Copy as Plain Text`）：无选区时 `Copy` / `Copy as Plain Text` 置灰；`Copy as Plain Text` 用 JS 取选区纯文本写系统剪贴板；菜单在 `finalize` 销毁。
+- **P8 TOC 开关与深度可配置**：`[render]` 新增 `toc`（bool，默认 `true`）与 `toc_depth`（1–6，默认 3；越界回退 3）；新增 `markdown_config_get_int` / `set_int` 与 `toc` / `toc-depth` GObject 属性；偏好对话框在 Scroll Sync 之后新增 `Show TOC` 勾选框与 `TOC depth` 1–6 数值框，OK/Apply 写回 `markdown.conf`。core 新增 `MD_OPT_NO_TOC` 选项位，`viewer.c` 据 `toc` 加 `MD_OPT_TOC` 或 `MD_OPT_NO_TOC` 并用 `MD_OPT_TOC_DEPTH(n)` 传深度；`toc=false` 时 `@@toc@@` 置空且正文 `[TOC]` 也不生成目录。CLI 新增 `--no-toc`（与 `--toc` 互斥、后写覆盖先写，优先于 front matter `toc: true`），插件导出与对应 CLI 命令逐字节一致。老 `[render]` 无此两项按默认值工作。
+- **P9 安装与发布**：`Makefile` 新增 `install`（装到 `$(PREFIX)/lib/geany/plugins/` 并打印 `custom_plugin_path=`、`active_plugins=`、`load_plugins=true` 配置行）与 `uninstall`（支持 `PREFIX`、`DESTDIR`）。根目录新增可执行 `install.sh`（bash，`set -e`，支持 `--prefix`、`--uninstall`、`--config-dir`）：编译 → 时间戳备份 `.bak.YYYYmmddHHMMSS` → 拷贝 `.so` → 用 POSIX awk 同时更新 `geany.conf` 与 `session.conf` 的 `[plugins]`（保留其他插件与段落，幂等去重），警告运行中的 Geany 并提示完全退出重启。`README.md` 新增「安装」「故障排查」「版权与许可」段，保留上游 GPL-2.0+ `LICENSE` 与出处说明。
+- 版本号升至 `0.4.1`（`MD2HTML_VERSION` 与插件元数据）；`run-tests.sh` 新增 P7/P8/P9 测试（含在临时目录与 fake HOME 下实测 `install.sh`、`make install/uninstall` 且不碰真实 home），`make test` 达 `pass=273 fail=0`；`README.md` 与 `docs/ARCHITECTURE.md` 同步更新。
+
 ## 0.4.0
 
 - **P1 预览防卡死**：`viewer.c` 去掉信号回调中的嵌套主循环（滚动位置恢复改到 `WEBKIT_LOAD_FINISHED` 后的 idle 回调中执行）；`markdown_viewer_set_markdown` 对相同文本与编码不再重复排队；`markdown_viewer_queue_update` 单 idle 合并；`markdown_viewer_update_view` 入口清零 `update_handle` 并返回 `FALSE`，不再 `g_source_remove` 正在运行的自己；`conf` 引用计数、信号与 idle source 在属性切换/`finalize` 中正确清理。

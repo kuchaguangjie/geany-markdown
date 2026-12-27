@@ -1319,6 +1319,10 @@ static void parse_front_matter(const char *text, size_t len, FrontMatter *fm)
 
 static unsigned apply_front_matter_opts(unsigned opts, const FrontMatter *fm)
 {
+    if (opts & MD_OPT_NO_TOC) {
+        opts &= ~MD_OPT_TOC;
+        return opts;
+    }
     if (fm->toc == 1)
         opts |= MD_OPT_TOC;
     else if (fm->toc == 0)
@@ -1398,8 +1402,9 @@ static char *render_html_internal(const char *text, size_t len, unsigned opts, c
     }
     html = step;
 
-    char *toc_html = (opts & MD_OPT_TOC) || strstr(html, "<p>[TOC]</p>") ||
-                             strstr(html, "<p>[toc]</p>")
+    int toc_allowed = (opts & MD_OPT_NO_TOC) == 0;
+    char *toc_html = (toc_allowed && ((opts & MD_OPT_TOC) || strstr(html, "<p>[TOC]</p>") ||
+                                      strstr(html, "<p>[toc]</p>")))
                          ? build_toc_html(&toc, effective_toc_depth(opts))
                          : NULL;
     step = replace_toc_placeholder(html, toc_html);

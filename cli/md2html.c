@@ -2,7 +2,7 @@
  *
  * 用法：
  *   md2html [--standalone] [--template FILE] [--title TITLE] [--theme light|dark]
- *           [--css FILE] [--toc] [--toc-depth N] [--no-gfm] [--allow-html]
+ *           [--css FILE] [--toc | --no-toc] [--toc-depth N] [--no-gfm] [--allow-html]
  *           [--no-highlight] [--out FILE] [--watch] [--version] [--help] [FILE]
  */
 #include <ctype.h>
@@ -63,6 +63,7 @@ static void usage(FILE *fp)
             "  --theme light|dark     内置主题（默认 light，仅 --standalone 生效）\n"
             "  --css FILE             追加 CSS 文件\n"
             "  --toc                  输出目录（填入模板 @@toc@@，并替换正文 [TOC] 占位）\n"
+            "  --no-toc               关闭目录（@@toc@@ 置空，正文 [TOC] 也不生成目录；与 --toc 后写者覆盖先写者）\n"
             "  --toc-depth N          TOC 深度 1-6（默认 3；超过 N 级的标题不进 TOC 但保留 id）\n"
             "  --no-gfm               只用 CommonMark（关闭表格/任务列表/删除线/自动链接/脚注）\n"
             "  --allow-html           允许原始 HTML 原样透传（默认转义）\n"
@@ -181,6 +182,10 @@ int main(int argc, char **argv)
             css_path = argv[++i];
         } else if (strcmp(argv[i], "--toc") == 0) {
             opts |= MD_OPT_TOC;
+            opts &= ~MD_OPT_NO_TOC;
+        } else if (strcmp(argv[i], "--no-toc") == 0) {
+            opts &= ~MD_OPT_TOC;
+            opts |= MD_OPT_NO_TOC;
         } else if (strcmp(argv[i], "--toc-depth") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "md2html: --toc-depth 需要参数 N（1-6）\n");
