@@ -35,11 +35,7 @@ jobs:
             libgtk-3-dev libwebkit2gtk-4.1-dev libgeany-dev
       - name: Lint core, CLI and plugin with -Werror
         run: make lint
-      - name: Run test suite
-        run: |
-          make
-          make test
-      - name: Build Geany plugin and translations
-        run: |
-          make plugin
-          make translations
+      - name: Lint, test and build plugin
+        run: make lint && make test && make plugin
+      - name: Build translations
+        run: make translations

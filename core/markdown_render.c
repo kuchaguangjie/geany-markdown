@@ -88,10 +88,14 @@ static const char *LIGHT_CSS =
     "nav.toc { border: 1px solid #d0d7de; padding: 8px 12px; margin: 8px 0; }\n"
     "nav.toc ul { margin: 0; padding-left: 18px; }\n"
     "input[type=checkbox] { margin-right: 4px; }\n"
-    ".code-block { margin: 10px 0; }\n"
+    ".code-block { margin: 10px 0; position: relative; }\n"
     ".code-lang { font-family: @@code_font_name@@; font-size: @@code_font_point_size@@pt;"
-    " color: #57606a; background: #e8ecf0; padding: 3px 10px; border-radius: 4px 4px 0 0;"
+    " color: #57606a; background: #e8ecf0; padding: 3px 68px 3px 10px; border-radius: 4px 4px 0 0;"
     " border: 1px solid #d0d7de; border-bottom: none; text-transform: none; }\n"
+    ".code-copy-btn { position: absolute; top: 3px; right: 6px; z-index: 2; cursor: pointer;"
+    " font-family: sans-serif; font-size: 11px; line-height: 1.4; padding: 1px 8px;"
+    " color: #24292f; background: #ffffff; border: 1px solid #d0d7de; border-radius: 4px; }\n"
+    ".code-copy-btn:hover { background: #f3f4f6; }\n"
     ".code-block pre { margin-top: 0; margin-bottom: 0; border-top-left-radius: 0;"
     " border-top-right-radius: 0; }\n"
     ".tok-kw { color: #cf222e; font-weight: bold; }\n"
@@ -109,10 +113,14 @@ static const char *DARK_CSS =
     "nav.toc { border: 1px solid #30363d; padding: 8px 12px; margin: 8px 0; }\n"
     "nav.toc ul { margin: 0; padding-left: 18px; }\n"
     "a { color: #58a6ff; }\n"
-    ".code-block { margin: 10px 0; }\n"
+    ".code-block { margin: 10px 0; position: relative; }\n"
     ".code-lang { font-family: @@code_font_name@@; font-size: @@code_font_point_size@@pt;"
-    " color: #8b949e; background: #21262d; padding: 3px 10px; border-radius: 4px 4px 0 0;"
+    " color: #8b949e; background: #21262d; padding: 3px 68px 3px 10px; border-radius: 4px 4px 0 0;"
     " border: 1px solid #30363d; border-bottom: none; text-transform: none; }\n"
+    ".code-copy-btn { position: absolute; top: 3px; right: 6px; z-index: 2; cursor: pointer;"
+    " font-family: sans-serif; font-size: 11px; line-height: 1.4; padding: 1px 8px;"
+    " color: #e6edf3; background: #1c2128; border: 1px solid #30363d; border-radius: 4px; }\n"
+    ".code-copy-btn:hover { background: #2d333b; }\n"
     ".code-block pre { margin-top: 0; margin-bottom: 0; border-top-left-radius: 0;"
     " border-top-right-radius: 0; }\n"
     ".tok-kw { color: #ff7b72; font-weight: bold; }\n"
@@ -687,11 +695,147 @@ static char *extract_tag_attr(const char *s, size_t from, size_t end, const char
     return NULL;
 }
 
+/* Open-addressing hash set for heading ids with next-suffix tracking so deduplicating
+ * 2000 identical titles stays O(n) instead of O(n^2)/O(n^3). */
+typedef struct {
+    char *key;
+    int next_k;
+} SlugSlot;
+
+typedef struct {
+    SlugSlot *slots;
+    size_t cap;
+    size_t used;
+} SlugSet;
+
+static unsigned long slug_hash(const char *s)
+{
+    unsigned long h = 1469598103934665603UL;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= (unsigned long)*p;
+        h *= 1099511628211UL;
+    }
+    return h;
+}
+
+static int slugset_rehash(SlugSet *s, size_t new_cap)
+{
+    SlugSlot *ns = (SlugSlot *)calloc(new_cap, sizeof(*ns));
+    if (!ns)
+        return -1;
+    if (s->slots) {
+        for (size_t i = 0; i < s->cap; i++) {
+            if (s->slots[i].key) {
+                size_t idx = (size_t)slug_hash(s->slots[i].key) & (new_cap - 1);
+                while (ns[idx].key)
+                    idx = (idx + 1) & (new_cap - 1);
+                ns[idx] = s->slots[i];
+            }
+        }
+        free(s->slots);
+    }
+    s->slots = ns;
+    s->cap = new_cap;
+    return 0;
+}
+
+static SlugSlot *slugset_find_slot(SlugSet *s, const char *key, int *found)
+{
+    *found = 0;
+    if (!s->slots || s->cap == 0)
+        return NULL;
+    size_t idx = (size_t)slug_hash(key) & (s->cap - 1);
+    while (s->slots[idx].key) {
+        if (strcmp(s->slots[idx].key, key) == 0) {
+            *found = 1;
+            return &s->slots[idx];
+        }
+        idx = (idx + 1) & (s->cap - 1);
+    }
+    return &s->slots[idx];
+}
+
+static int slugset_has(SlugSet *s, const char *key)
+{
+    int found = 0;
+    slugset_find_slot(s, key, &found);
+    return found;
+}
+
+static int slugset_insert(SlugSet *s, const char *key)
+{
+    if (!s->slots || (s->used + 1) * 2 >= s->cap) {
+        size_t nc = s->cap ? s->cap * 2 : 512;
+        if (slugset_rehash(s, nc) != 0)
+            return -1;
+    }
+    int found = 0;
+    SlugSlot *sl = slugset_find_slot(s, key, &found);
+    if (!sl)
+        return -1;
+    if (found)
+        return 0;
+    char *copy = strdup(key);
+    if (!copy)
+        return -1;
+    sl->key = copy;
+    sl->next_k = 2;
+    s->used++;
+    return 0;
+}
+
+static void slugset_free(SlugSet *s)
+{
+    if (!s->slots)
+        return;
+    for (size_t i = 0; i < s->cap; i++)
+        free(s->slots[i].key);
+    free(s->slots);
+    s->slots = NULL;
+    s->cap = s->used = 0;
+}
+
+static void slugset_alloc_candidate(SlugSet *s, const char *base, Buf *cand)
+{
+    cand->len = 0;
+    if (cand->data)
+        cand->data[0] = '\0';
+
+    int found = 0;
+    SlugSlot *slot = slugset_find_slot(s, base, &found);
+    if (!found) {
+        buf_appends(cand, base);
+        slugset_insert(s, base);
+        return;
+    }
+    int start_k = slot ? slot->next_k : 2;
+    int k = start_k;
+    char suffix[32];
+    for (;;) {
+        cand->len = 0;
+        if (cand->data)
+            cand->data[0] = '\0';
+        snprintf(suffix, sizeof(suffix), "-%d", k);
+        buf_appends(cand, base);
+        buf_appends(cand, suffix);
+        if (cand->oom || !slugset_has(s, cand->data))
+            break;
+        k++;
+    }
+    if (!cand->oom) {
+        slugset_insert(s, cand->data);
+        int bf = 0;
+        SlugSlot *bs = slugset_find_slot(s, base, &bf);
+        if (bf && bs)
+            bs->next_k = k + 1;
+    }
+}
+
 /* First pass: insert id on h1..h6 (keep existing id attributes unchanged) and collect TOC entries */
 static char *add_heading_ids(const char *html, size_t len, TocList *toc)
 {
     Buf out = {0};
-    StrList used_ids = {0};
+    SlugSet used_ids = {0};
     size_t i = 0;
     while (i < len) {
         if (html[i] == '<' && i + 3 < len && (html[i + 1] == 'h' || html[i + 1] == 'H') &&
@@ -719,7 +863,7 @@ static char *add_heading_ids(const char *html, size_t len, TocList *toc)
                         /* Existing id: emit opening tag unchanged without adding another id */
                         buf_appendn(&out, html + i, open_end + 1 - i);
                         if (exist_id[0] != '\0') {
-                            strlist_push(&used_ids, exist_id);
+                            slugset_insert(&used_ids, exist_id);
                             toc_push(toc, level, exist_id, text ? text : "");
                         }
                         free(exist_id);
@@ -728,24 +872,8 @@ static char *add_heading_ids(const char *html, size_t len, TocList *toc)
                         Buf cand = {0};
                         make_slug(html + inner_start, inner_len, &slug);
                         const char *base = slug.data ? slug.data : "section";
-                        buf_appends(&cand, base);
-                        if (strlist_has(&used_ids, cand.data ? cand.data : base)) {
-                            for (int k = 2; ; k++) {
-                                char suffix[32];
-                                snprintf(suffix, sizeof(suffix), "-%d", k);
-                                cand.len = 0;
-                                if (cand.data)
-                                    cand.data[0] = '\0';
-                                buf_appends(&cand, base);
-                                buf_appends(&cand, suffix);
-                                if (!cand.oom && !strlist_has(&used_ids, cand.data))
-                                    break;
-                                if (cand.oom)
-                                    break;
-                            }
-                        }
+                        slugset_alloc_candidate(&used_ids, base, &cand);
                         const char *final_slug = cand.data ? cand.data : "section";
-                        strlist_push(&used_ids, final_slug);
                         toc_push(toc, level, final_slug, text ? text : "");
                         buf_appendn(&out, html + i, 3); /* "<hN" */
                         buf_appends(&out, " id=\"");
@@ -767,7 +895,7 @@ static char *add_heading_ids(const char *html, size_t len, TocList *toc)
         buf_appendc(&out, html[i]);
         i++;
     }
-    strlist_free(&used_ids);
+    slugset_free(&used_ids);
     return buf_take(&out);
 }
 
@@ -1155,6 +1283,29 @@ static void highlight_code(Buf *out, const char *code, size_t n, const LangDef *
     }
 }
 
+/* Self-contained copy-button handler appended once when code blocks exist.
+ * Uses the plugin's native bridge in preview, and browser clipboard APIs elsewhere.
+ * Button lives outside <pre>, so reading <pre> never includes button text. */
+static const char *CODE_COPY_SCRIPT =
+    "<script>(function(){"
+    "if(window.__mdCodeCopyBound){return;}window.__mdCodeCopyBound=true;"
+    "document.addEventListener('click',function(ev){"
+    "var b=ev.target&&ev.target.closest?ev.target.closest('.code-copy-btn'):null;"
+    "if(!b){return;}ev.preventDefault();"
+    "var box=b.parentNode;while(box&&!box.classList.contains('code-block')){box=box.parentNode;}"
+    "var pre=box?box.querySelector('pre'):null;if(!pre){return;}"
+    "var code=pre.querySelector('code')||pre;"
+    "var txt=code.textContent||code.innerText||'';"
+    "if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.mdBridge){"
+    "window.webkit.messageHandlers.mdBridge.postMessage(JSON.stringify({cmd:'copy',text:txt}));return;}"
+    "if(navigator.clipboard&&navigator.clipboard.writeText){"
+    "navigator.clipboard.writeText(txt)['catch'](function(){var ta=document.createElement('textarea');"
+    "ta.value=txt;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');}catch(e){}"
+    "document.body.removeChild(ta);});"
+    "}else{var ta=document.createElement('textarea');ta.value=txt;document.body.appendChild(ta);"
+    "ta.select();try{document.execCommand('copy');}catch(e){}document.body.removeChild(ta);}"
+    "});})();</script>\n";
+
 /* Process `<pre><code ...>...</code></pre>` blocks:
  * - Labeled fences (`class="language-xxx"`): wrap in <div class="code-block"> with a
  *   <div class="code-lang">xxx</div> label above the untouched <pre><code ...> opening tag.
@@ -1165,6 +1316,8 @@ static char *render_code_blocks(const char *html, int do_highlight)
     size_t marker_len = strlen(marker);
     Buf out = {0};
     const char *p = html;
+    int emitted_any = 0;
+
     while (*p) {
         const char *hit = strstr(p, "<pre><code");
         if (!hit) {
@@ -1180,36 +1333,28 @@ static char *render_code_blocks(const char *html, int do_highlight)
         }
         const char *close_end = close_code + strlen("</code></pre>");
 
-        if (strncmp(hit, marker, marker_len) != 0) {
-            /* Unlabeled block: copy through unchanged (no language label) */
-            buf_appendn(&out, hit, (size_t)(close_end - hit));
-            p = close_end;
-            continue;
+        const char *lang_start = NULL;
+        size_t lang_len = 0;
+        if (strncmp(hit, marker, marker_len) == 0) {
+            const char *ls = hit + marker_len;
+            const char *le = strchr(ls, '"');
+            if (le && le < open_end && le > ls) {
+                lang_start = ls;
+                lang_len = (size_t)(le - ls);
+            }
         }
 
-        const char *lang_start = hit + marker_len;
-        const char *lang_end = strchr(lang_start, '"');
-        if (!lang_end || lang_end >= open_end) {
-            buf_appendn(&out, hit, (size_t)(close_end - hit));
-            p = close_end;
-            continue;
+        buf_appends(&out, "<div class=\"code-block\">");
+        if (lang_start != NULL) {
+            /* Labeled block: show language label above <pre> */
+            buf_appends(&out, "<div class=\"code-lang\">");
+            buf_appendn(&out, lang_start, lang_len);
+            buf_appends(&out, "</div>");
         }
-
-        size_t lang_len = (size_t)(lang_end - lang_start);
-        if (lang_len == 0) {
-            buf_appendn(&out, hit, (size_t)(close_end - hit));
-            p = close_end;
-            continue;
-        }
-
-        /* Emit wrapper + label, then the exact original <pre><code class="language-..."> tag */
-        buf_appends(&out, "<div class=\"code-block\"><div class=\"code-lang\">");
-        buf_appendn(&out, lang_start, lang_len);
-        buf_appends(&out, "</div>");
         buf_appendn(&out, hit, (size_t)(open_end + 1 - hit));
 
         const char *content = open_end + 1;
-        const LangDef *ld = do_highlight ? find_lang(lang_start, lang_len) : NULL;
+        const LangDef *ld = (do_highlight && lang_start) ? find_lang(lang_start, lang_len) : NULL;
         if (!ld) {
             buf_appendn(&out, content, (size_t)(close_code - content));
         } else {
@@ -1231,9 +1376,12 @@ static char *render_code_blocks(const char *html, int do_highlight)
                 buf_appendn(&out, content, raw_len);
             }
         }
-        buf_appends(&out, "</code></pre></div>");
+        buf_appends(&out, "</code></pre><button type=\"button\" class=\"code-copy-btn\">Copy</button></div>");
+        emitted_any = 1;
         p = close_end;
     }
+    if (emitted_any)
+        buf_appends(&out, CODE_COPY_SCRIPT);
     return buf_take(&out);
 }
 
@@ -1432,8 +1580,317 @@ static void toc_list_free(TocList *toc)
 }
 
 /* ------------------------------------------------------------------------- */
+/* GFM table alignment and footnote id uniqueness                              */
+/* ------------------------------------------------------------------------- */
+
+static char *str_replace_all_c(const char *src, const char *needle, const char *replacement)
+{
+    Buf out = {0};
+    const char *p = src;
+    size_t nl = strlen(needle);
+    if (nl == 0)
+        return strdup(src);
+    while (*p) {
+        const char *hit = strstr(p, needle);
+        if (!hit)
+            break;
+        buf_appendn(&out, p, (size_t)(hit - p));
+        buf_appends(&out, replacement);
+        p = hit + nl;
+    }
+    buf_appends(&out, p);
+    return buf_take(&out);
+}
+
+/* Insert `style="text-align: X"` into `<th align="X">` / `<td align="X">` tags that
+ * do not already carry a style attribute, keeping the align attribute too. */
+static char *polish_table_alignment(const char *html)
+{
+    Buf out = {0};
+    size_t n = strlen(html);
+    size_t i = 0;
+    while (i < n) {
+        if (i + 13 < n && (strncmp(html + i, "<th align=\"", 11) == 0 ||
+                           strncmp(html + i, "<td align=\"", 11) == 0)) {
+            size_t open_end = find_tag_end(html, i + 4, n);
+            if (open_end != (size_t)-1) {
+                const char *val_start = html + i + 11;
+                const char *q = memchr(val_start, '"', (size_t)((html + open_end) - val_start));
+                int has_style = 0;
+                for (size_t k = i; k + 6 < open_end; k++) {
+                    if (memcmp(html + k, "style=", 6) == 0) {
+                        has_style = 1;
+                        break;
+                    }
+                }
+                if (q && !has_style) {
+                    size_t alen = (size_t)(q - val_start);
+                    buf_appendn(&out, html + i, open_end - i);
+                    buf_appends(&out, " style=\"text-align: ");
+                    buf_appendn(&out, val_start, alen);
+                    buf_appends(&out, "\">");
+                    i = open_end + 1;
+                    continue;
+                }
+            }
+        }
+        buf_appendc(&out, html[i]);
+        i++;
+    }
+    return buf_take(&out);
+}
+
+static char *polish_footnote_ids(const char *html)
+{
+    StrList counts = {0};
+    const char *p = html;
+    while ((p = strstr(p, " id=\"")) != NULL) {
+        const char *vs = p + 5;
+        const char *ve = strchr(vs, '"');
+        if (!ve)
+            break;
+        char *id = strndup(vs, (size_t)(ve - vs));
+        if (id) {
+            strlist_push(&counts, id);
+            free(id);
+        }
+        p = ve + 1;
+    }
+
+    /* Collect rename pairs (old_id -> new_id) for duplicated footnote <li> ids */
+    StrList old_list = {0}, new_list = {0};
+    StrList seen_li = {0};
+    p = html;
+    while ((p = strstr(p, "<li id=\"")) != NULL) {
+        const char *vs = p + 8;
+        const char *ve = strchr(vs, '"');
+        if (!ve || ve[1] != '>')
+            break;
+        char *old_id = strndup(vs, (size_t)(ve - vs));
+        if (!old_id)
+            break;
+        int cnt = 0;
+        for (size_t k = 0; k < counts.len; k++)
+            if (strcmp(counts.items[k], old_id) == 0)
+                cnt++;
+        if (cnt > 1 || strlist_has(&seen_li, old_id)) {
+            char *new_id = NULL;
+            for (int suffix = 2; ; suffix++) {
+                char num[32];
+                snprintf(num, sizeof(num), "-%d", suffix);
+                size_t cap = strlen(old_id) + strlen(num) + 1;
+                char *cand = (char *)malloc(cap);
+                if (!cand)
+                    break;
+                snprintf(cand, cap, "%s%s", old_id, num);
+                if (!strlist_has(&counts, cand) && !strlist_has(&new_list, cand)) {
+                    new_id = cand;
+                    break;
+                }
+                free(cand);
+            }
+            if (new_id) {
+                strlist_push(&old_list, old_id);
+                strlist_push(&new_list, new_id);
+                strlist_push(&seen_li, new_id);
+                strlist_push(&counts, new_id); /* reserve new_id so no two renames collide */
+                free(new_id);
+            }
+        } else {
+            strlist_push(&seen_li, old_id);
+        }
+        free(old_id);
+        p = ve + 2;
+    }
+
+    char *cur = strdup(html);
+    for (size_t r = 0; cur && r < old_list.len; r++) {
+        const char *old_id = old_list.items[r] ? old_list.items[r] : "";
+        const char *new_id = new_list.items[r] ? new_list.items[r] : "";
+        Buf b1 = {0}, b2 = {0}, b3 = {0}, b4 = {0};
+        buf_appends(&b1, "<li id=\""); buf_appends(&b1, old_id); buf_appends(&b1, "\">");
+        buf_appends(&b2, "<li id=\""); buf_appends(&b2, new_id); buf_appends(&b2, "\">");
+        buf_appends(&b3, "href=\"#"); buf_appends(&b3, old_id); buf_appends(&b3, "\" id=\"fnref-");
+        buf_appends(&b4, "href=\"#"); buf_appends(&b4, new_id); buf_appends(&b4, "\" id=\"fnref-");
+        char *li_old = buf_take(&b1);
+        char *li_new = buf_take(&b2);
+        char *href_old = buf_take(&b3);
+        char *href_new = buf_take(&b4);
+        if (li_old && li_new && href_old && href_new) {
+            char *s1 = str_replace_all_c(cur, li_old, li_new);
+            char *s2 = s1 ? str_replace_all_c(s1, href_old, href_new) : NULL;
+            free(cur);
+            cur = s2;
+            free(s1);
+        }
+        free(li_old);
+        free(li_new);
+        free(href_old);
+        free(href_new);
+    }
+
+    strlist_free(&counts);
+    strlist_free(&old_list);
+    strlist_free(&new_list);
+    strlist_free(&seen_li);
+    return cur ? cur : strdup("");
+}
+
+/* ------------------------------------------------------------------------- */
 /* md4c invocation and main rendering pipeline                                 */
 /* ------------------------------------------------------------------------- */
+
+static int count_exact_id(const char *html, const char *id)
+{
+    size_t il = strlen(id);
+    int cnt = 0;
+    const char *p = html;
+    while ((p = strstr(p, "id=\"")) != NULL) {
+        const char *vs = p + 4;
+        if (strncmp(vs, id, il) == 0 && vs[il] == '"')
+            cnt++;
+        p = vs;
+    }
+    return cnt;
+}
+
+static char *substr_dup2(const char *s, size_t n)
+{
+    char *out = (char *)malloc(n + 1);
+    if (!out)
+        return NULL;
+    memcpy(out, s, n);
+    out[n] = '\0';
+    return out;
+}
+
+/* De-duplicate footnote reference anchor ids (`id="fnref-..."` on `<a>` tags) that collide
+ * with heading or other ids, updating matching `class="footnote-backref"` hrefs. */
+static char *polish_fnref_ids(const char *html)
+{
+    StrList seen_ids = {0};   /* ids used by earlier footnote ref anchors */
+    StrList new_used = {0};   /* fresh ids assigned */
+    StrList rename_from = {0}, rename_to = {0}; /* backlink href rewrites */
+
+    /* Pre-check fast path: only run when any fnref id is duplicated */
+    int any_dup = 0;
+    const char *scan = html;
+    StrList tmp_seen = {0};
+    while ((scan = strstr(scan, "id=\"fnref-")) != NULL) {
+        const char *vs = scan + 4;
+        const char *ve = strchr(vs, '"');
+        if (!ve)
+            break;
+        char *id = substr_dup2(vs, (size_t)(ve - vs));
+        if (id) {
+            if (strlist_has(&tmp_seen, id) || count_exact_id(html, id) > 1)
+                any_dup = 1;
+            strlist_push(&tmp_seen, id);
+            free(id);
+        }
+        scan = ve + 1;
+    }
+    strlist_free(&tmp_seen);
+    if (!any_dup)
+        return strdup(html);
+
+    Buf out = {0};
+    size_t n = strlen(html), i = 0;
+    while (i < n) {
+        if (i + 3 < n && strncmp(html + i, "<a ", 3) == 0) {
+            size_t open_end = find_tag_end(html, i + 3, n);
+            if (open_end != (size_t)-1) {
+                const char *is = NULL, *ie = NULL;
+                /* Find id="..." inside tag [i, open_end) */
+                for (size_t k = i; k + 5 < open_end; k++) {
+                    if (strncmp(html + k, "id=\"", 4) == 0) {
+                        is = html + k + 4;
+                        ie = memchr(is, '"', (size_t)((html + open_end) - is));
+                        break;
+                    }
+                }
+                char *id = (is && ie) ? substr_dup2(is, (size_t)(ie - is)) : NULL;
+                char *new_tag = NULL;
+
+                if (id && strncmp(id, "fnref-", 6) == 0 &&
+                    (strlist_has(&seen_ids, id) || count_exact_id(html, id) > 1)) {
+                    char *fresh = NULL;
+                    for (int s = 2; ; s++) {
+                        char num[32];
+                        snprintf(num, sizeof(num), "-%d", s);
+                        size_t cap = strlen(id) + strlen(num) + 1;
+                        char *cand = (char *)malloc(cap);
+                        if (!cand)
+                            break;
+                        snprintf(cand, cap, "%s%s", id, num);
+                        if (!strlist_has(&new_used, cand) && count_exact_id(html, cand) == 0 &&
+                            !strlist_has(&seen_ids, cand)) {
+                            fresh = cand;
+                            break;
+                        }
+                        free(cand);
+                    }
+                    if (fresh) {
+                        /* Build tag [i, open_end) with id value replaced */
+                        Buf tb = {0};
+                        buf_appendn(&tb, html + i, (size_t)(is - (html + i)));
+                        buf_appends(&tb, fresh);
+                        buf_appendn(&tb, ie, (size_t)((html + open_end + 1) - ie));
+                        new_tag = buf_take(&tb);
+                        strlist_push(&rename_from, id);
+                        strlist_push(&rename_to, fresh);
+                        strlist_push(&new_used, fresh);
+                        strlist_push(&seen_ids, fresh);
+                        free(fresh);
+                    }
+                } else if (id && strncmp(id, "fnref-", 6) == 0) {
+                    strlist_push(&seen_ids, id);
+                }
+
+                if (!new_tag && strstr(html + i, "class=\"footnote-backref\"") != NULL) {
+                    /* Check if href matches a renamed reference and rewrite href */
+                    for (size_t r = 0; r < rename_from.len; r++) {
+                        size_t ol = strlen(rename_from.items[r]);
+                        const char *hstart = NULL;
+                        for (size_t k = i; k + 6 < open_end; k++) {
+                            if (strncmp(html + k, "href=\"#", 7) == 0) {
+                                hstart = html + k + 7;
+                                break;
+                            }
+                        }
+                        if (hstart && (size_t)((html + open_end) - hstart) > ol &&
+                            strncmp(hstart, rename_from.items[r], ol) == 0 && hstart[ol] == '"') {
+                            Buf tb = {0};
+                            buf_appendn(&tb, html + i, (size_t)(hstart - (html + i)));
+                            buf_appends(&tb, rename_to.items[r]);
+                            buf_appendn(&tb, hstart + ol, (size_t)((html + open_end + 1) - (hstart + ol)));
+                            new_tag = buf_take(&tb);
+                            break;
+                        }
+                    }
+                }
+
+                if (new_tag) {
+                    buf_appends(&out, new_tag);
+                    free(new_tag);
+                } else {
+                    buf_appendn(&out, html + i, open_end + 1 - i);
+                }
+                i = open_end + 1;
+                free(id);
+                continue;
+            }
+        }
+        buf_appendc(&out, html[i]);
+        i++;
+    }
+
+    strlist_free(&seen_ids);
+    strlist_free(&new_used);
+    strlist_free(&rename_from);
+    strlist_free(&rename_to);
+    return buf_take(&out);
+}
 
 static void md4c_output(const MD_CHAR *text, MD_SIZE size, void *userdata)
 {
@@ -1486,6 +1943,22 @@ static char *render_html_internal(const char *text, size_t len, unsigned opts, c
     }
     html = step;
 
+    step = polish_table_alignment(html);
+    free(html);
+    html = step;
+    if (!html)
+        return NULL;
+    step = polish_footnote_ids(html);
+    free(html);
+    html = step;
+    if (!html)
+        return NULL;
+    step = polish_fnref_ids(html);
+    free(html);
+    html = step;
+    if (!html)
+        return NULL;
+
     int toc_allowed = (opts & MD_OPT_NO_TOC) == 0;
     char *toc_html = (toc_allowed && ((opts & MD_OPT_TOC) || strstr(html, "<p>[TOC]</p>") ||
                                       strstr(html, "<p>[toc]</p>")))
@@ -1507,7 +1980,7 @@ static char *render_html_internal(const char *text, size_t len, unsigned opts, c
     return html;
 }
 
-char *md_render_html_ex(const char *text, size_t len, unsigned opts, char **toc_out)
+static char *render_html_ex_uncached(const char *text, size_t len, unsigned opts, char **toc_out)
 {
     static const char empty[] = "";
     if (!text) {
@@ -1547,7 +2020,7 @@ static int replace_all(Buf *out, const char *src, const char *key, const char *v
     return 0;
 }
 
-char *md_render_document_ex(const char *text, size_t len, const char *template_text,
+static char *render_document_ex_uncached(const char *text, size_t len, const char *template_text,
                             const char *title, unsigned opts, int theme,
                             const char *extra_css)
 {
@@ -1648,6 +2121,200 @@ char *md_render_document_ex(const char *text, size_t len, const char *template_t
     free(css.data);
     free(title_esc.data);
     return cur;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Bounded LRU render cache (pure libc, non-threaded like core API)              */
+/* ------------------------------------------------------------------------- */
+
+#define MD_CACHE_SLOTS 8
+
+typedef struct {
+    int used;
+    int kind; /* 1 = fragment (html_ex), 2 = document */
+    unsigned long age;
+    char *text;
+    size_t len;
+    unsigned opts;
+    int theme;
+    char *title;
+    char *tmpl;
+    char *css;
+    char *html;
+    char *toc;
+    int toc_nonnull;
+} MdCacheEntry;
+
+static MdCacheEntry g_cache[MD_CACHE_SLOTS];
+static unsigned long g_cache_clock = 1;
+static unsigned long g_cache_hits = 0;
+static unsigned long g_cache_misses = 0;
+
+static void cache_free_entry(MdCacheEntry *e)
+{
+    free(e->text);
+    free(e->title);
+    free(e->tmpl);
+    free(e->css);
+    free(e->html);
+    free(e->toc);
+    memset(e, 0, sizeof(*e));
+}
+
+void md_render_cache_clear(void)
+{
+    for (int i = 0; i < MD_CACHE_SLOTS; i++)
+        cache_free_entry(&g_cache[i]);
+    g_cache_clock = 1;
+    g_cache_hits = 0;
+    g_cache_misses = 0;
+}
+
+unsigned long md_render_cache_hits(void)
+{
+    return g_cache_hits;
+}
+
+unsigned long md_render_cache_misses(void)
+{
+    return g_cache_misses;
+}
+
+static int cache_entry_matches(const MdCacheEntry *e, int kind, const char *text, size_t len,
+                               unsigned opts, int theme, const char *title,
+                               const char *tmpl, const char *css)
+{
+    if (!e->used || e->kind != kind || e->len != len || e->opts != opts)
+        return 0;
+    if (len > 0 && memcmp(e->text, text, len) != 0)
+        return 0;
+    if (kind == 2) {
+        if (e->theme != theme)
+            return 0;
+        if (strcmp(e->title ? e->title : "", title) != 0 ||
+            strcmp(e->tmpl ? e->tmpl : "", tmpl) != 0 ||
+            strcmp(e->css ? e->css : "", css) != 0)
+            return 0;
+    }
+    return 1;
+}
+
+static MdCacheEntry *cache_store(int kind, const char *text, size_t len, unsigned opts,
+                                 int theme, const char *title, const char *tmpl, const char *css,
+                                 const char *html, const char *toc)
+{
+    MdCacheEntry *victim = NULL;
+    for (int i = 0; i < MD_CACHE_SLOTS; i++) {
+        if (!g_cache[i].used) {
+            victim = &g_cache[i];
+            break;
+        }
+        if (!victim || g_cache[i].age < victim->age)
+            victim = &g_cache[i];
+    }
+    if (!victim)
+        return NULL;
+
+    MdCacheEntry tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.text = (char *)malloc(len + 1);
+    tmp.title = strdup(title ? title : "");
+    tmp.tmpl = strdup(tmpl ? tmpl : "");
+    tmp.css = strdup(css ? css : "");
+    tmp.html = strdup(html);
+    tmp.toc_nonnull = (toc != NULL);
+    tmp.toc = toc ? strdup(toc) : NULL;
+    if (!tmp.text || !tmp.title || !tmp.tmpl || !tmp.css || !tmp.html || (toc && !tmp.toc)) {
+        free(tmp.text);
+        free(tmp.title);
+        free(tmp.tmpl);
+        free(tmp.css);
+        free(tmp.html);
+        free(tmp.toc);
+        return NULL;
+    }
+    memcpy(tmp.text, text, len);
+    tmp.text[len] = '\0';
+    tmp.used = 1;
+    tmp.kind = kind;
+    tmp.len = len;
+    tmp.opts = opts;
+    tmp.theme = (kind == 2) ? theme : 0;
+    tmp.age = ++g_cache_clock;
+
+    cache_free_entry(victim);
+    *victim = tmp;
+    return victim;
+}
+
+char *md_render_html_ex(const char *text, size_t len, unsigned opts, char **toc_out)
+{
+    static const char empty[] = "";
+    if (toc_out)
+        *toc_out = NULL;
+    if (!text) {
+        text = empty;
+        len = 0;
+    }
+
+    for (int i = 0; i < MD_CACHE_SLOTS; i++) {
+        MdCacheEntry *e = &g_cache[i];
+        if (cache_entry_matches(e, 1, text, len, opts, 0, "", "", "")) {
+            char *copy = strdup(e->html ? e->html : "");
+            if (copy) {
+                g_cache_hits++;
+                e->age = ++g_cache_clock;
+                if (toc_out && e->toc_nonnull && e->toc)
+                    *toc_out = strdup(e->toc);
+                return copy;
+            }
+            break;
+        }
+    }
+
+    g_cache_misses++;
+    char *toc_local = NULL;
+    char **toc_ptr = toc_out ? toc_out : &toc_local;
+    char *html = render_html_ex_uncached(text, len, opts, toc_ptr);
+    if (html) {
+        cache_store(1, text, len, opts, 0, "", "", "", html, *toc_ptr);
+        if (!toc_out)
+            free(toc_local);
+    }
+    return html;
+}
+
+char *md_render_document_ex(const char *text, size_t len, const char *template_text,
+                            const char *title, unsigned opts, int theme,
+                            const char *extra_css)
+{
+    static const char empty[] = "";
+    if (!text) {
+        text = empty;
+        len = 0;
+    }
+    const char *tn = (title && *title) ? title : "";
+    const char *tmn = template_text ? template_text : "";
+    const char *cn = (extra_css && *extra_css) ? extra_css : "";
+
+    for (int i = 0; i < MD_CACHE_SLOTS; i++) {
+        MdCacheEntry *e = &g_cache[i];
+        if (cache_entry_matches(e, 2, text, len, opts, theme, tn, tmn, cn)) {
+            char *copy = strdup(e->html ? e->html : "");
+            if (copy) {
+                g_cache_hits++;
+                e->age = ++g_cache_clock;
+                return copy;
+            }
+            break;
+        }
+    }
+
+    g_cache_misses++;
+    char *html = render_document_ex_uncached(text, len, template_text, title, opts, theme, extra_css);
+    if (html)
+        cache_store(2, text, len, opts, theme, tn, tmn, cn, html, NULL);
+    return html;
 }
 
 char *md_render_document(const char *text, size_t len, const char *template_text,

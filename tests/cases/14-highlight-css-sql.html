@@ -3,7 +3,8 @@ body {
   <span class="tok-kw">color</span>: #333;
   <span class="tok-kw">content</span>: <span class="tok-str">&quot;demo&quot;</span>;
 }
-</code></pre></div>
+</code></pre><button type="button" class="code-copy-btn">Copy</button></div>
 <div class="code-block"><div class="code-lang">sql</div><pre><code class="language-sql"><span class="tok-com">-- 查询注释</span>
 <span class="tok-kw">SELECT</span> id, name <span class="tok-kw">FROM</span> users <span class="tok-kw">WHERE</span> active = true;
-</code></pre></div>
+</code></pre><button type="button" class="code-copy-btn">Copy</button></div>
+<script>(function(){if(window.__mdCodeCopyBound){return;}window.__mdCodeCopyBound=true;document.addEventListener('click',function(ev){var b=ev.target&&ev.target.closest?ev.target.closest('.code-copy-btn'):null;if(!b){return;}ev.preventDefault();var box=b.parentNode;while(box&&!box.classList.contains('code-block')){box=box.parentNode;}var pre=box?box.querySelector('pre'):null;if(!pre){return;}var code=pre.querySelector('code')||pre;var txt=code.textContent||code.innerText||'';if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.mdBridge){window.webkit.messageHandlers.mdBridge.postMessage(JSON.stringify({cmd:'copy',text:txt}));return;}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt)['catch'](function(){var ta=document.createElement('textarea');ta.value=txt;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');}catch(e){}document.body.removeChild(ta);});}else{var ta=document.createElement('textarea');ta.value=txt;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');}catch(e){}document.body.removeChild(ta);}});})();</script>

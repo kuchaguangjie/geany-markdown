@@ -65,7 +65,35 @@ struct _MarkdownViewerPrivate
   GtkWidget *ctx_copy_item;
   GtkWidget *ctx_select_all_item;
   GtkWidget *ctx_copy_plain_item;
+  int applied_theme;
+  gulong script_msg_handle;
+  WebKitUserContentManager *um;
 };
+
+#ifndef SCI_STYLEGETBACK
+#define SCI_STYLEGETBACK 2019
+#endif
+#ifndef STYLE_DEFAULT
+#define STYLE_DEFAULT 32
+#endif
+#ifndef SCI_POSITIONFROMLINE
+#define SCI_POSITIONFROMLINE 2167
+#endif
+#ifndef SCI_BEGINUNDOACTION
+#define SCI_BEGINUNDOACTION 2078
+#endif
+#ifndef SCI_ENDUNDOACTION
+#define SCI_ENDUNDOACTION 2079
+#endif
+#ifndef SCI_SETTARGETSTART
+#define SCI_SETTARGETSTART 2190
+#endif
+#ifndef SCI_SETTARGETEND
+#define SCI_SETTARGETEND 2192
+#endif
+#ifndef SCI_REPLACETARGET
+#define SCI_REPLACETARGET 2194
+#endif
 
 static void markdown_viewer_finalize (GObject *object);
 static gboolean on_webview_context_menu (WebKitWebView *web_view,
@@ -75,6 +103,7 @@ static gboolean on_webview_decide_policy (WebKitWebView *web_view,
   WebKitPolicyDecision *decision, WebKitPolicyDecisionType decision_type,
   gpointer user_data);
 static void on_conf_zoom_notify (GObject *obj, GParamSpec *pspec, gpointer data);
+static void on_md_bridge_message (WebKitUserContentManager *um, JSCValue *value, gpointer user_data);
 
 static GParamSpec *viewer_props[N_PROPERTIES] = { NULL };
 
@@ -256,6 +285,12 @@ markdown_viewer_finalize(GObject *object)
     g_signal_handler_disconnect(self, self->priv->context_menu_handle);
     self->priv->context_menu_handle = 0;
   }
+  if (self->priv->script_msg_handle > 0 && self->priv->um != NULL) {
+    g_signal_handler_disconnect(self->priv->um, self->priv->script_msg_handle);
+    webkit_user_content_manager_unregister_script_message_handler(self->priv->um, "mdBridge");
+    self->priv->script_msg_handle = 0;
+    self->priv->um = NULL;
+  }
   if (self->priv->conf) {
     if (self->priv->prop_handle > 0) {
       g_signal_handler_disconnect(self->priv->conf, self->priv->prop_handle);
@@ -352,24 +387,25 @@ ensure_context_menu(MarkdownViewer *self)
     return;
 
   self->priv->ctx_menu = gtk_menu_new();
+  /* Order required by spec: Copy, Copy as Plain Text, Select All (the two Copy items adjacent). */
   self->priv->ctx_copy_item = gtk_menu_item_new_with_label(_("Copy"));
-  self->priv->ctx_select_all_item = gtk_menu_item_new_with_label(_("Select All"));
   self->priv->ctx_copy_plain_item = gtk_menu_item_new_with_label(_("Copy as Plain Text"));
+  self->priv->ctx_select_all_item = gtk_menu_item_new_with_label(_("Select All"));
 
   gtk_menu_shell_append(GTK_MENU_SHELL(self->priv->ctx_menu), self->priv->ctx_copy_item);
-  gtk_menu_shell_append(GTK_MENU_SHELL(self->priv->ctx_menu), self->priv->ctx_select_all_item);
   gtk_menu_shell_append(GTK_MENU_SHELL(self->priv->ctx_menu), self->priv->ctx_copy_plain_item);
+  gtk_menu_shell_append(GTK_MENU_SHELL(self->priv->ctx_menu), self->priv->ctx_select_all_item);
 
   gtk_widget_show(self->priv->ctx_copy_item);
-  gtk_widget_show(self->priv->ctx_select_all_item);
   gtk_widget_show(self->priv->ctx_copy_plain_item);
+  gtk_widget_show(self->priv->ctx_select_all_item);
 
   g_signal_connect(self->priv->ctx_copy_item, "activate",
                    G_CALLBACK(on_ctx_copy_activate), self);
-  g_signal_connect(self->priv->ctx_select_all_item, "activate",
-                   G_CALLBACK(on_ctx_select_all_activate), self);
   g_signal_connect(self->priv->ctx_copy_plain_item, "activate",
                    G_CALLBACK(on_ctx_copy_plain_activate), self);
+  g_signal_connect(self->priv->ctx_select_all_item, "activate",
+                   G_CALLBACK(on_ctx_select_all_activate), self);
 }
 
 static gboolean
@@ -423,13 +459,60 @@ on_webview_context_menu(WebKitWebView *web_view,
   return TRUE;
 }
 
+void
+markdown_viewer_do_copy(MarkdownViewer *self)
+{
+  g_return_if_fail(MARKDOWN_IS_VIEWER(self));
+  webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(self),
+                                          WEBKIT_EDITING_COMMAND_COPY);
+}
+
+void
+markdown_viewer_do_select_all(MarkdownViewer *self)
+{
+  g_return_if_fail(MARKDOWN_IS_VIEWER(self));
+  webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(self),
+                                          WEBKIT_EDITING_COMMAND_SELECT_ALL);
+}
+
+void
+markdown_viewer_do_zoom_in(MarkdownViewer *self)
+{
+  g_return_if_fail(MARKDOWN_IS_VIEWER(self));
+  markdown_viewer_change_zoom(self, 1);
+}
+
+void
+markdown_viewer_do_zoom_out(MarkdownViewer *self)
+{
+  g_return_if_fail(MARKDOWN_IS_VIEWER(self));
+  markdown_viewer_change_zoom(self, -1);
+}
+
+void
+markdown_viewer_do_zoom_reset(MarkdownViewer *self)
+{
+  g_return_if_fail(MARKDOWN_IS_VIEWER(self));
+  markdown_viewer_set_zoom_level(self, 1.0, TRUE);
+}
+
+void
+markdown_viewer_open_search(MarkdownViewer *self)
+{
+  g_return_if_fail(MARKDOWN_IS_VIEWER(self));
+  webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(self),
+    "if (window.mdPreviewSearchOpen) { window.mdPreviewSearchOpen(); }",
+    -1, NULL, NULL, NULL, NULL, NULL);
+}
+
+/* Preview-local fallback for Ctrl+Shift combos; Geany plugin keybindings are the
+ * primary binding mechanism. Non-Shift bindings are intentionally NOT handled. */
 gboolean
 markdown_viewer_handle_key(MarkdownViewer *self, guint keyval, guint state)
 {
   g_return_val_if_fail(MARKDOWN_IS_VIEWER(self), FALSE);
 
-  /* Only handle Ctrl shortcuts directed at the preview webview; never inspect outer focus. */
-  if (!(state & GDK_CONTROL_MASK))
+  if (!(state & GDK_CONTROL_MASK) || !(state & GDK_SHIFT_MASK))
     return FALSE;
   if (state & (GDK_MOD1_MASK | GDK_SUPER_MASK | GDK_HYPER_MASK))
     return FALSE;
@@ -437,26 +520,28 @@ markdown_viewer_handle_key(MarkdownViewer *self, guint keyval, guint state)
   switch (keyval) {
     case GDK_KEY_c:
     case GDK_KEY_C:
-      webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(self),
-                                              WEBKIT_EDITING_COMMAND_COPY);
+      markdown_viewer_do_copy(self);
       return TRUE;
     case GDK_KEY_a:
     case GDK_KEY_A:
-      webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(self),
-                                              WEBKIT_EDITING_COMMAND_SELECT_ALL);
+      markdown_viewer_do_select_all(self);
       return TRUE;
     case GDK_KEY_0:
     case GDK_KEY_KP_0:
-      markdown_viewer_set_zoom_level(self, 1.0, TRUE);
+      markdown_viewer_do_zoom_reset(self);
       return TRUE;
     case GDK_KEY_equal:
     case GDK_KEY_plus:
     case GDK_KEY_KP_Add:
-      markdown_viewer_change_zoom(self, 1);
+      markdown_viewer_do_zoom_in(self);
       return TRUE;
     case GDK_KEY_minus:
     case GDK_KEY_KP_Subtract:
-      markdown_viewer_change_zoom(self, -1);
+      markdown_viewer_do_zoom_out(self);
+      return TRUE;
+    case GDK_KEY_f:
+    case GDK_KEY_F:
+      markdown_viewer_open_search(self);
       return TRUE;
     default:
       return FALSE;
@@ -607,10 +692,248 @@ on_webview_decide_policy(WebKitWebView *web_view,
   return TRUE;
 }
 
+/* Minimal flat-JSON string value extractor for script bridge messages (handles escapes). */
+static void append_utf8_bmp(GString *gs, guint cp)
+{
+  if (cp < 0x80) {
+    g_string_append_c(gs, (char)cp);
+  } else if (cp < 0x800) {
+    g_string_append_c(gs, (char)(0xC0 | (cp >> 6)));
+    g_string_append_c(gs, (char)(0x80 | (cp & 0x3F)));
+  } else {
+    g_string_append_c(gs, (char)(0xE0 | (cp >> 12)));
+    g_string_append_c(gs, (char)(0x80 | ((cp >> 6) & 0x3F)));
+    g_string_append_c(gs, (char)(0x80 | (cp & 0x3F)));
+  }
+}
+
+static gchar *json_get_str_field(const gchar *json, const gchar *key)
+{
+  if (!json || !key)
+    return NULL;
+  gchar *needle = g_strdup_printf("\"%s\"", key);
+  const gchar *p = strstr(json, needle);
+  g_free(needle);
+  if (!p)
+    return NULL;
+  p = strchr(p, ':');
+  if (!p)
+    return NULL;
+  p++;
+  while (*p == ' ' || *p == '\t')
+    p++;
+  if (*p != '"')
+    return NULL;
+  p++;
+
+  GString *out = g_string_new("");
+  while (*p && *p != '"') {
+    if (*p == '\\' && p[1] != '\0') {
+      p++;
+      switch (*p) {
+        case 'n': g_string_append_c(out, '\n'); break;
+        case 'r': g_string_append_c(out, '\r'); break;
+        case 't': g_string_append_c(out, '\t'); break;
+        case 'b': g_string_append_c(out, '\b'); break;
+        case 'f': g_string_append_c(out, '\f'); break;
+        case 'u': {
+          guint cp = 0;
+          int ok = 1;
+          for (int i = 1; i <= 4; i++) {
+            char c = p[i];
+            int v = -1;
+            if (c >= '0' && c <= '9') v = c - '0';
+            else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
+            if (v < 0) { ok = 0; break; }
+            cp = cp * 16 + (guint)v;
+          }
+          if (ok) {
+            append_utf8_bmp(out, cp);
+            p += 4;
+          }
+          break;
+        }
+        default: g_string_append_c(out, *p); break;
+      }
+      p++;
+    } else {
+      g_string_append_c(out, *p++);
+    }
+  }
+  return g_string_free(out, FALSE);
+}
+
+static gint json_get_int_field(const gchar *json, const gchar *key, gboolean *found)
+{
+  *found = FALSE;
+  if (!json || !key)
+    return 0;
+  gchar *needle = g_strdup_printf("\"%s\"", key);
+  const gchar *p = strstr(json, needle);
+  g_free(needle);
+  if (!p)
+    return 0;
+  p = strchr(p, ':');
+  if (!p)
+    return 0;
+  p++;
+  while (*p == ' ' || *p == '\t')
+    p++;
+  if (*p != '-' && (*p < '0' || *p > '9'))
+    return 0;
+  gchar *end = NULL;
+  long v = strtol(p, &end, 10);
+  if (end == p)
+    return 0;
+  *found = TRUE;
+  if (v < 0)
+    return 0;
+  if (v > 1000000L)
+    return 1000000L;
+  return (gint) v;
+}
+
+static gboolean json_bool_value(const gchar *json, const gchar *key, gboolean def, gboolean *found)
+{
+  *found = FALSE;
+  if (!json || !key)
+    return def;
+  gchar *needle = g_strdup_printf("\"%s\"", key);
+  const gchar *p = strstr(json, needle);
+  g_free(needle);
+  if (!p)
+    return def;
+  p = strchr(p, ':');
+  if (!p)
+    return def;
+  p++;
+  while (*p == ' ' || *p == '\t')
+    p++;
+  if (strncmp(p, "true", 4) == 0) {
+    *found = TRUE;
+    return TRUE;
+  }
+  if (strncmp(p, "false", 5) == 0) {
+    *found = TRUE;
+    return FALSE;
+  }
+  return def;
+}
+
+/* Match a GFM task checkbox at start of line [ls, le); sets *bracket_off (byte offset of inner char). */
+static gboolean match_task_line(const char *ls, size_t len, size_t *bracket_off)
+{
+  size_t i = 0;
+  while (i < len && (ls[i] == ' ' || ls[i] == '\t'))
+    i++;
+  if (i >= len || (ls[i] != '-' && ls[i] != '*' && ls[i] != '+'))
+    return FALSE;
+  i++;
+  if (i >= len || (ls[i] != ' ' && ls[i] != '\t'))
+    return FALSE;
+  while (i < len && (ls[i] == ' ' || ls[i] == '\t'))
+    i++;
+  if (i + 3 > len)
+    return FALSE;
+  /* i is at '[', inner char at i+1, ']' at i+2 */
+  if (ls[i] != '[' || ls[i + 2] != ']')
+    return FALSE;
+  char inner = ls[i + 1];
+  if (inner != ' ' && inner != 'x' && inner != 'X')
+    return FALSE;
+  if (i + 3 < len && ls[i + 3] != ' ' && ls[i + 3] != '\t')
+    return FALSE;
+  *bracket_off = i + 1;
+  return TRUE;
+}
+
+static void handle_task_toggle(MarkdownViewer *self, gint task_index, gboolean checked)
+{
+  if (task_index < 0 || task_index > 1000000)
+    return;
+  GeanyDocument *doc = document_get_current();
+  if (!DOC_VALID(doc) || !doc->file_type ||
+      g_strcmp0(doc->file_type->name, "Markdown") != 0 ||
+      doc->editor == NULL || doc->editor->sci == NULL)
+    return;
+
+  ScintillaObject *sci = doc->editor->sci;
+  const char *src = (const char *) scintilla_send_message(sci, SCI_GETCHARACTERPOINTER, 0, 0);
+  if (!src)
+    return;
+
+  /* Walk lines matching GFM task items until the requested task ordinal */
+  const char *p = src;
+  gint line_no = 0;
+  gint task_ord = 0;
+  while (*p) {
+    const char *le = strchr(p, '\n');
+    size_t len = le ? (size_t)(le - p) : strlen(p);
+    if (len > 0 && p[len - 1] == '\r')
+      len--;
+    size_t boff = 0;
+    if (match_task_line(p, len, &boff)) {
+      if (task_ord == task_index) {
+        long line_start = (long) scintilla_send_message(sci, SCI_POSITIONFROMLINE, (unsigned long)line_no, 0);
+        long pos = line_start + (long) boff;
+        char repl = checked ? 'x' : ' ';
+        scintilla_send_message(sci, SCI_BEGINUNDOACTION, 0, 0);
+        scintilla_send_message(sci, SCI_SETTARGETSTART, (unsigned long)pos, 0);
+        scintilla_send_message(sci, SCI_SETTARGETEND, (unsigned long)(pos + 1), 0);
+        scintilla_send_message(sci, SCI_REPLACETARGET, 1, (long) &repl);
+        scintilla_send_message(sci, SCI_ENDUNDOACTION, 0, 0);
+
+        const char *updated = (const char *) scintilla_send_message(sci, SCI_GETCHARACTERPOINTER, 0, 0);
+        if (updated) {
+          markdown_viewer_set_markdown(self, updated, doc->encoding ? doc->encoding : "UTF-8");
+          markdown_viewer_update_now(self);
+        }
+        return;
+      }
+      task_ord++;
+    }
+    if (!le)
+      break;
+    p = le + 1;
+    line_no++;
+  }
+  /* Task index not found (document changed or invalid index): ignore safely. */
+}
+
+static void on_md_bridge_message(WebKitUserContentManager *um, JSCValue *value, gpointer user_data)
+{
+  MarkdownViewer *self = MARKDOWN_VIEWER(user_data);
+  (void) um;
+  if (!MARKDOWN_IS_VIEWER(self) || value == NULL)
+    return;
+
+  gchar *msg = jsc_value_to_string(value);
+  if (!msg)
+    return;
+
+  gchar *cmd = json_get_str_field(msg, "cmd");
+  if (cmd && strcmp(cmd, "copy") == 0) {
+    gchar *text = json_get_str_field(msg, "text");
+    if (text != NULL)
+      gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), text, -1);
+    g_free(text);
+  } else if (cmd && strcmp(cmd, "task") == 0) {
+    gboolean found_i = FALSE, found_c = FALSE;
+    gint idx = json_get_int_field(msg, "index", &found_i);
+    gboolean checked = json_bool_value(msg, "checked", FALSE, &found_c);
+    if (found_i && found_c)
+      handle_task_toggle(self, idx, checked);
+  }
+  g_free(cmd);
+  g_free(msg);
+}
+
 static void
 markdown_viewer_init(MarkdownViewer *self)
 {
   self->priv = markdown_viewer_get_instance_private(self);
+  self->priv->applied_theme = -1;
   self->priv->context_menu_handle =
     g_signal_connect(self, "context-menu", G_CALLBACK(on_webview_context_menu), NULL);
   self->priv->policy_handle =
@@ -623,6 +946,16 @@ markdown_viewer_new(MarkdownConfig *conf)
   MarkdownViewer *self;
 
   self = g_object_new(MARKDOWN_TYPE_VIEWER, "config", conf, NULL);
+  {
+    WebKitUserContentManager *um = webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(self));
+    if (um != NULL) {
+      self->priv->um = um;
+      webkit_user_content_manager_register_script_message_handler(um, "mdBridge");
+      self->priv->script_msg_handle =
+        g_signal_connect(um, "script-message-received::mdBridge",
+                         G_CALLBACK(on_md_bridge_message), self);
+    }
+  }
   if (conf != NULL)
     markdown_viewer_set_zoom_level(self, viewer_conf_zoom(self), FALSE);
 
@@ -658,8 +991,94 @@ replace_all(MarkdownViewer *self,
   }
 }
 
+/* Detect editor background brightness via Scintilla SCI_STYLEGETBACK (0.5-weight symmetric RGB
+ * luminance is robust to BGR/RGB packing differences; threshold 140 separates dark vs light). */
+static gdouble parse_hex_lum(const gchar *hex)
+{
+  unsigned r = 0, g = 0, b = 0;
+  if (hex && hex[0] == '#' && sscanf(hex + 1, "%2x%2x%2x", &r, &g, &b) == 3)
+    return (206.0 * r + 588.0 * g + 206.0 * b) / 1000.0;
+  return -1.0;
+}
+
+static gdouble editor_bg_luminance(MarkdownViewer *self)
+{
+  GeanyDocument *doc = document_get_current();
+  if (DOC_VALID(doc) && doc->editor != NULL && doc->editor->sci != NULL) {
+    long col = (long) scintilla_send_message(doc->editor->sci, SCI_STYLEGETBACK, STYLE_DEFAULT, 0);
+    double r = (double)((col >> 16) & 0xFF);
+    double g = (double)((col >> 8) & 0xFF);
+    double b = (double)(col & 0xFF);
+    return (206.0 * r + 588.0 * g + 206.0 * b) / 1000.0;
+  }
+  gchar *view_bg = NULL;
+  if (self && self->priv && self->priv->conf)
+    g_object_get(self->priv->conf, "bg-color", &view_bg, NULL);
+  gdouble lum = parse_hex_lum(view_bg);
+  g_free(view_bg);
+  return lum;
+}
+
+static int resolve_preview_theme(MarkdownViewer *self)
+{
+  gchar *mode = self->priv->conf ? markdown_config_get_str(self->priv->conf, "theme", "auto") : g_strdup("auto");
+  int t;
+  if (g_strcmp0(mode, "dark") == 0) {
+    t = MD_THEME_DARK;
+  } else if (g_strcmp0(mode, "light") == 0) {
+    t = MD_THEME_LIGHT;
+  } else {
+    gdouble lum = editor_bg_luminance(self);
+    t = (lum >= 0.0 && lum < 140.0) ? MD_THEME_DARK : MD_THEME_LIGHT;
+  }
+  g_free(mode);
+  return t;
+}
+
+void
+markdown_viewer_check_auto_theme(MarkdownViewer *self)
+{
+  gchar *mode;
+  int cur;
+  g_return_if_fail(MARKDOWN_IS_VIEWER(self));
+  if (!self->priv->conf)
+    return;
+  mode = markdown_config_get_str(self->priv->conf, "theme", "auto");
+  gboolean is_auto = (g_strcmp0(mode, "auto") == 0 || (g_strcmp0(mode, "light") != 0 && g_strcmp0(mode, "dark") != 0));
+  g_free(mode);
+  if (!is_auto)
+    return;
+  cur = resolve_preview_theme(self);
+  if (self->priv->applied_theme >= 0 && cur != self->priv->applied_theme)
+    markdown_viewer_update_now(self);
+}
+
+/* Load user custom CSS from [render] custom_css. Returns NULL when unset or unreadable
+ * (logging a warning on unreadable files and continuing rendering). Caller g_free()s result. */
 static gchar *
-template_replace(MarkdownViewer *self, const gchar *html_text, const gchar *toc_text)
+load_user_css(MarkdownViewer *self)
+{
+  gchar *path = self->priv->conf ? markdown_config_get_str(self->priv->conf, "custom_css", "") : NULL;
+  if (!path || !path[0]) {
+    g_free(path);
+    return NULL;
+  }
+  gchar *content = NULL;
+  GError *err = NULL;
+  if (!g_file_get_contents(path, &content, NULL, &err)) {
+    g_warning("Could not read custom CSS file '%s': %s (continuing without custom CSS)",
+              path, (err && err->message) ? err->message : "read error");
+    if (err)
+      g_error_free(err);
+    g_free(path);
+    return NULL;
+  }
+  g_free(path);
+  return content;
+}
+
+static gchar *
+template_replace(MarkdownViewer *self, int theme, const gchar *html_text, const gchar *toc_text)
 {
   MarkdownConfigViewPos view_pos;
   guint font_point_size = 0, code_font_point_size = 0;
@@ -698,21 +1117,33 @@ template_replace(MarkdownViewer *self, const gchar *html_text, const gchar *toc_
   has_md_slot = strstr(tmpl->str, "@@markdown@@") != NULL;
 
   {
-    gchar *theme_s = self->priv->conf
-                   ? markdown_config_get_str(self->priv->conf, "theme", "light")
-                   : g_strdup("light");
-    const gchar *css = md_theme_css(g_strcmp0(theme_s, "dark") == 0 ? MD_THEME_DARK : MD_THEME_LIGHT);
+    const gchar *css = md_theme_css(theme);
+    const gchar *bg = (theme == MD_THEME_DARK) ? "#0d1117" : "#ffffff";
+    const gchar *fg = (theme == MD_THEME_DARK) ? "#e6edf3" : "#000000";
+    GString *css_all = g_string_new(css);
+    /* Enforce theme background/foreground colors so template backgrounds cannot override. */
+    g_string_append_printf(css_all,
+      "\nhtml, body { background-color: %s !important; color: %s !important; }\n", bg, fg);
+    gchar *user_css = load_user_css(self);
+    if (user_css && user_css[0]) {
+      g_string_append_c(css_all, '\n');
+      g_string_append(css_all, user_css);
+      g_string_append_c(css_all, '\n');
+    }
+    g_free(user_css);
     replace_all(self, tmpl, "@@title@@", "Markdown Preview");
     replace_all(self, tmpl, "@@toc@@", toc_text ? toc_text : "");
-    replace_all(self, tmpl, "@@css@@", css);
-    g_free(theme_s);
+    replace_all(self, tmpl, "@@css@@", css_all->str);
+    g_string_free(css_all, TRUE);
   }
   replace_all(self, tmpl, "@@font_name@@", font_name);
   replace_all(self, tmpl, "@@code_font_name@@", code_font_name);
   replace_all(self, tmpl, "@@font_point_size@@", font_pt_size);
   replace_all(self, tmpl, "@@code_font_point_size@@", code_font_pt_size);
-  replace_all(self, tmpl, "@@bg_color@@", bg_color);
-  replace_all(self, tmpl, "@@fg_color@@", fg_color);
+  (void) bg_color;
+  (void) fg_color;
+  replace_all(self, tmpl, "@@bg_color@@", theme == MD_THEME_DARK ? "#0d1117" : "#ffffff");
+  replace_all(self, tmpl, "@@fg_color@@", theme == MD_THEME_DARK ? "#e6edf3" : "#000000");
   replace_all(self, tmpl, "@@markdown@@", html_text ? html_text : "");
 
   if (!has_md_slot) {
@@ -819,9 +1250,14 @@ viewer_render_opts(MarkdownViewer *self, int *theme_out)
     allow_html = markdown_config_get_bool(self->priv->conf, "allow_html", FALSE);
     toc_on = markdown_config_get_bool(self->priv->conf, "toc", TRUE);
     toc_depth = markdown_config_get_int(self->priv->conf, "toc_depth", 2);
-    theme_s = markdown_config_get_str(self->priv->conf, "theme", "light");
+    theme_s = markdown_config_get_str(self->priv->conf, "theme", "auto");
   }
-  theme = g_strcmp0(theme_s, "dark") == 0 ? MD_THEME_DARK : MD_THEME_LIGHT;
+  if (g_strcmp0(theme_s, "dark") == 0)
+    theme = MD_THEME_DARK;
+  else if (g_strcmp0(theme_s, "light") == 0)
+    theme = MD_THEME_LIGHT;
+  else
+    theme = resolve_preview_theme(self); /* auto: follow editor colors */
   g_free(theme_s);
   if (toc_depth < 1 || toc_depth > 6)
     toc_depth = 2;
@@ -841,11 +1277,207 @@ viewer_render_opts(MarkdownViewer *self, int *theme_out)
   return opts;
 }
 
+/* Build preview-only search bar markup and client-side script (not included in export/CLI). */
+static gchar *
+inject_preview_search(MarkdownViewer *self, const gchar *full_html, int theme)
+{
+  (void) self;
+  GString *bar = g_string_new("");
+  g_string_append(bar, "<div id=\"md-searchbar\" class=\"md-searchbar\" hidden>");
+  g_string_append_printf(bar,
+    "<input type=\"text\" id=\"md-search-input\" placeholder=\"%s\" autocomplete=\"off\">",
+    _("Search preview..."));
+  g_string_append(bar, "<span id=\"md-search-count\" class=\"md-search-count\"></span>");
+  g_string_append_printf(bar, "<button type=\"button\" id=\"md-search-prev\">%s</button>", _("Previous"));
+  g_string_append_printf(bar, "<button type=\"button\" id=\"md-search-next\">%s</button>", _("Next"));
+  g_string_append_printf(bar, "<button type=\"button\" id=\"md-search-close\">%s</button>", _("Close"));
+  g_string_append(bar, "</div>");
+
+  const char *bar_bg = (theme == MD_THEME_DARK) ? "#1e242b" : "#f6f8fa";
+  const char *bar_fg = (theme == MD_THEME_DARK) ? "#e6edf3" : "#24292f";
+  GString *style = g_string_new("<style>\n");
+  g_string_append_printf(style,
+    ".md-searchbar { position: fixed; top: 0; left: 0; right: 0; z-index: 9999;"
+    " align-items: center; gap: 6px; padding: 6px 10px; font-family: sans-serif; font-size: 13px;"
+    " background: %s; color: %s; border-bottom: 1px solid rgba(128,128,128,0.45); }\n"
+    ".md-searchbar[hidden] { display: none !important; }\n"
+    ".md-searchbar:not([hidden]) { display: flex !important; }\n"
+    ".md-searchbar input { flex: 1; padding: 4px 8px; }\n"
+    ".md-searchbar.md-search-nomatch input { background: #ffe3e3; color: #c92a2a; border: 2px solid #e03131; }\n"
+    ".md-searchbar.md-search-nomatch .md-search-count { color: #fa5252; font-weight: bold; }\n"
+    "mark.md-search-hit { background: #ffe066; color: #000000; }\n"
+    "mark.md-search-hit.md-search-current { background: #ff922b; color: #000000; outline: 2px solid #d9480f; }\n",
+    bar_bg, bar_fg);
+  g_string_append(style, "</style>\n");
+
+  static const char *js =
+    "<script>(function(){\n"
+    "var bar=document.getElementById('md-searchbar');\n"
+    "var input=document.getElementById('md-search-input');\n"
+    "var cnt=document.getElementById('md-search-count');\n"
+    "if(!bar||!input||!cnt){return;}\n"
+    "var marks=[];var cur=0;\n"
+    "function clearMarks(){\n"
+    "  var list=document.querySelectorAll('mark.md-search-hit');\n"
+    "  for(var i=0;i<list.length;i++){var m=list[i];var p=m.parentNode;if(!p)continue;\n"
+    "    p.replaceChild(document.createTextNode(m.textContent),m);}\n"
+    "  document.body.normalize();marks=[];cur=0;\n"
+    "}\n"
+    "function showCurrent(){\n"
+    "  for(var i=0;i<marks.length;i++){if(i===cur){marks[i].classList.add('md-search-current');}else{marks[i].classList.remove('md-search-current');}}\n"
+    "  var q=input.value;\n"
+    "  if(marks.length===0){cnt.textContent=q?'0 / 0':'';bar.classList.toggle('md-search-nomatch',!!q);return;}\n"
+    "  bar.classList.remove('md-search-nomatch');\n"
+    "  if(cur<0){cur=marks.length-1;}if(cur>=marks.length){cur=0;}\n"
+    "  cnt.textContent=(cur+1)+' / '+marks.length;\n"
+    "  marks[cur].classList.add('md-search-current');\n"
+    "  if(marks[cur].scrollIntoView){marks[cur].scrollIntoView({block:'center'});}\n"
+    "}\n"
+    "function runSearch(){\n"
+    "  clearMarks();var q=input.value;if(!q){cnt.textContent='';bar.classList.remove('md-search-nomatch');return;}\n"
+    "  var ql=q.toLowerCase();\n"
+    "  var walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{\n"
+    "    acceptNode:function(n){var p=n.parentElement;if(!p){return NodeFilter.FILTER_REJECT;}\n"
+    "      if(p.closest&&(p.closest('#md-searchbar')||p.closest('script')||p.closest('style')||p.closest('mark.md-search-hit'))){return NodeFilter.FILTER_REJECT;}\n"
+    "      return n.nodeValue&&n.nodeValue.toLowerCase().indexOf(ql)>=0?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT;}\n"
+    "  },false);\n"
+    "  var nodes=[];while(walker.nextNode()){nodes.push(walker.currentNode);}\n"
+    "  for(var i=0;i<nodes.length;i++){var n=nodes[i];var t=n.nodeValue;var low=t.toLowerCase();\n"
+    "    var frag=document.createDocumentFragment();var pos=0;var idx;\n"
+    "    while((idx=low.indexOf(ql,pos))!==-1){if(idx>pos){frag.appendChild(document.createTextNode(t.substring(pos,idx)));}\n"
+    "      var mk=document.createElement('mark');mk.className='md-search-hit';mk.textContent=t.substring(idx,idx+q.length);\n"
+    "      frag.appendChild(mk);marks.push(mk);pos=idx+q.length;}\n"
+    "    if(pos<t.length){frag.appendChild(document.createTextNode(t.substring(pos)));}\n"
+    "    if(n.parentNode){n.parentNode.replaceChild(frag,n);}\n"
+    "  }\n"
+    "  cur=0;showCurrent();\n"
+    "}\n"
+    "function nextHit(){if(!marks.length){return;}cur=(cur+1)%marks.length;showCurrent();}\n"
+    "function prevHit(){if(!marks.length){return;}cur=(cur-1+marks.length)%marks.length;showCurrent();}\n"
+    "window.mdPreviewSearchOpen=function(){\n"
+    "  bar.hidden=false;document.body.style.paddingTop=(bar.offsetHeight||36)+'px';\n"
+    "  input.focus();if(input.select){input.select();}runSearch();\n"
+    "};\n"
+    "window.mdPreviewSearchClose=function(){\n"
+    "  clearMarks();bar.hidden=true;bar.classList.remove('md-search-nomatch');\n"
+    "  document.body.style.paddingTop='';\n"
+    "};\n"
+    "input.addEventListener('input',function(){runSearch();});\n"
+    "input.addEventListener('keydown',function(e){\n"
+    "  if(e.key==='Enter'||e.keyCode===13){e.preventDefault();e.stopPropagation();if(e.shiftKey){prevHit();}else{nextHit();}return;}\n"
+    "  if(e.key==='Escape'||e.key==='Esc'||e.keyCode===27){e.preventDefault();e.stopPropagation();window.mdPreviewSearchClose();}\n"
+    "});\n"
+    "document.getElementById('md-search-next').addEventListener('click',function(e){e.preventDefault();nextHit();input.focus();});\n"
+    "document.getElementById('md-search-prev').addEventListener('click',function(e){e.preventDefault();prevHit();input.focus();});\n"
+    "document.getElementById('md-search-close').addEventListener('click',function(e){e.preventDefault();window.mdPreviewSearchClose();});\n"
+    "})();</script>\n";
+
+  GString *out = g_string_new("");
+  /* Insert search bar right after <body ...> if present, else at start */
+  const char *body_tag = strstr(full_html, "<body");
+  if (body_tag) {
+    const char *body_end = strchr(body_tag, '>');
+    if (body_end) {
+      g_string_append_len(out, full_html, body_end + 1 - full_html);
+      g_string_append(out, bar->str);
+      g_string_append(out, body_end + 1);
+    } else {
+      g_string_append(out, bar->str);
+      g_string_append(out, full_html);
+    }
+  } else {
+    g_string_append(out, bar->str);
+    g_string_append(out, full_html);
+  }
+  /* Insert CSS + JS before </body> (or append at end) */
+  GString *bundle = g_string_new("");
+  g_string_append(bundle, style->str);
+  g_string_append(bundle, js);
+
+  char *joined = out->str;
+  const char *close_b = strstr(joined, "</body>");
+  GString *final_s = g_string_new("");
+  if (close_b) {
+    g_string_append_len(final_s, joined, close_b - joined);
+    g_string_append(final_s, bundle->str);
+    g_string_append(final_s, close_b);
+  } else {
+    g_string_append(final_s, joined);
+    g_string_append(final_s, bundle->str);
+  }
+  g_string_free(bar, TRUE);
+  g_string_free(style, TRUE);
+  g_string_free(out, TRUE);
+  g_string_free(bundle, TRUE);
+  return g_string_free(final_s, FALSE);
+}
+
+/* Inject task-list writeback and TOC active-section scroll-spy into preview HTML only. */
+static gchar *
+inject_preview_interactive(MarkdownViewer *self, const gchar *html)
+{
+  (void) self;
+  static const char *bundle =
+    "<style>\n"
+    "nav.toc a.md-toc-active { font-weight: bold; text-decoration: underline;"
+    " background: rgba(88,166,255,0.25); border-radius: 3px; }\n"
+    "input.task-list-item-checkbox { cursor: pointer; }\n"
+    "</style>\n"
+    "<script>(function(){\n"
+    "function bridgeSend(o){try{if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.mdBridge){window.webkit.messageHandlers.mdBridge.postMessage(JSON.stringify(o));}}catch(e){}}\n"
+    "var inputs=document.querySelectorAll('input[type=\"checkbox\"]');\n"
+    "var idx=0;\n"
+    "for(var i=0;i<inputs.length;i++){(function(cb){\n"
+    "  var isTask=cb.classList.contains('task-list-item-checkbox')||(cb.parentNode&&cb.parentNode.classList&&cb.parentNode.classList.contains('task-list-item'));\n"
+    "  if(!isTask){return;}\n"
+    "  cb.removeAttribute('disabled');cb.disabled=false;\n"
+    "  cb.setAttribute('data-md-task-idx',String(idx));idx++;\n"
+    "  cb.addEventListener('change',function(ev){if(ev&&ev.stopPropagation){ev.stopPropagation();}var ti=parseInt(this.getAttribute('data-md-task-idx'),10);bridgeSend({cmd:'task',index:ti,checked:!!this.checked});});\n"
+    "})(inputs[i]);}\n"
+    "var tocPairs=[];var links=document.querySelectorAll('nav.toc a[href^=\"#\"]');\n"
+    "for(var j=0;j<links.length;j++){(function(a){\n"
+    "  var href=a.getAttribute('href');if(!href||href.length<2){return;}\n"
+    "  var id=href.slice(1);try{id=decodeURIComponent(id);}catch(e){}\n"
+    "  var el=document.getElementById(id);if(!el){return;}\n"
+    "  tocPairs.push({link:a,el:el});\n"
+    "})(links[j]);}\n"
+    "var curLink=null;\n"
+    "function markLink(l){\n"
+    "  for(var k=0;k<tocPairs.length;k++){var al=tocPairs[k].link;if(al===l){al.classList.add('md-toc-active');al.setAttribute('aria-current','true');}else{al.classList.remove('md-toc-active');al.removeAttribute('aria-current');}}\n"
+    "  curLink=l;\n"
+    "}\n"
+    "for(var c=0;c<tocPairs.length;c++){(function(p){p.link.addEventListener('click',function(){markLink(p.link);});})(tocPairs[c]);}\n"
+    "var ticking=false;\n"
+    "function updateActive(){\n"
+    "  if(!tocPairs.length){return;}\n"
+    "  var best=tocPairs[0];\n"
+    "  for(var m=0;m<tocPairs.length;m++){var r=tocPairs[m].el.getBoundingClientRect();if(r.top<=110){best=tocPairs[m];}else{break;}}\n"
+    "  markLink(best.link);\n"
+    "}\n"
+    "function onScroll(){if(ticking){return;}ticking=true;var run=function(){ticking=false;updateActive();};if(window.requestAnimationFrame){window.requestAnimationFrame(run);}else{setTimeout(run,50);}}\n"
+    "window.addEventListener('scroll',onScroll,false);\n"
+    "updateActive();\n"
+    "})();</script>\n";
+
+  GString *out = g_string_new("");
+  const char *close_b = strstr(html, "</body>");
+  if (close_b) {
+    g_string_append_len(out, html, close_b - html);
+    g_string_append(out, bundle);
+    g_string_append(out, close_b);
+  } else {
+    g_string_append(out, html);
+    g_string_append(out, bundle);
+  }
+  return g_string_free(out, FALSE);
+}
+
 gchar *
 markdown_viewer_get_html(MarkdownViewer *self)
 {
   gchar *md_as_html, *html = NULL;
   char *toc = NULL;
+  int resolved_theme = MD_THEME_LIGHT;
 
   g_return_val_if_fail(MARKDOWN_IS_VIEWER(self), NULL);
 
@@ -855,10 +1487,15 @@ markdown_viewer_get_html(MarkdownViewer *self)
   }
 
   {
-    unsigned opts = viewer_render_opts(self, NULL);
+    unsigned opts = viewer_render_opts(self, &resolved_theme);
+    self->priv->applied_theme = resolved_theme;
     md_as_html = md_render_html_ex(self->priv->text->str, self->priv->text->len, opts, &toc);
     if (md_as_html != NULL) {
-      html = template_replace(self, md_as_html, toc);
+      gchar *base_html = template_replace(self, resolved_theme, md_as_html, toc);
+      gchar *with_search = inject_preview_search(self, base_html, resolved_theme);
+      html = inject_preview_interactive(self, with_search);
+      g_free(with_search);
+      g_free(base_html);
       md_render_free(md_as_html);
     } else {
       html = g_strdup("");
@@ -886,8 +1523,10 @@ markdown_viewer_get_export_html(MarkdownViewer *self)
   {
     int theme = MD_THEME_LIGHT;
     unsigned opts = viewer_render_opts(self, &theme);
-    doc = md_render_document_ex(self->priv->text->str, self->priv->text->len,
-                                NULL, NULL, opts, theme, NULL);
+    gchar *user_css = load_user_css(self);
+    const gchar *extra_css = (user_css && user_css[0]) ? user_css : NULL;
+    doc = md_render_document_ex(self->priv->text->str, self->priv->text->len, NULL, NULL, opts, theme, extra_css);
+    g_free(user_css);
     out = doc ? g_strdup(doc) : g_strdup("");
     if (doc)
       md_render_free(doc);

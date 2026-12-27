@@ -60,7 +60,8 @@ static void usage(FILE *fp)
             "  --standalone            Wrap in template for a full HTML document (default: fragment).\n"
             "  --template FILE         Custom template (placeholders @@markdown@@ @@title@@ @@toc@@ @@css@@ etc.).\n"
             "  --title TITLE           Document title (HTML-escaped; default: front matter title).\n"
-            "  --theme light|dark      Built-in theme (default: light; only affects --standalone).\n"
+            "  --theme light|dark|auto Built-in theme (default: light on CLI; auto follows editor in plugin,\n"
+            "                        and resolves to light for md2html output).\n"
             "  --css FILE              Append a CSS file after the built-in theme CSS.\n"
             "  --toc                   Output table of contents (fills @@toc@@ and replaces [TOC]).\n"
             "  --no-toc                Disable TOC completely (@@toc@@ empty, [TOC] not expanded).\n"
@@ -175,10 +176,10 @@ int main(int argc, char **argv)
             const char *t = argv[++i];
             if (strcmp(t, "dark") == 0)
                 theme = MD_THEME_DARK;
-            else if (strcmp(t, "light") == 0)
-                theme = MD_THEME_LIGHT;
+            else if (strcmp(t, "light") == 0 || strcmp(t, "auto") == 0)
+                theme = MD_THEME_LIGHT; /* CLI has no editor to follow; auto maps to light */
             else {
-                fprintf(stderr, "md2html: --theme accepts only light or dark (got '%s')\n", t);
+                fprintf(stderr, "md2html: --theme accepts only light, dark or auto (got '%s')\n", t);
                 return 2;
             }
         } else if (strcmp(argv[i], "--css") == 0 && i + 1 < argc) {

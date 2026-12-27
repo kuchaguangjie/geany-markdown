@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: geany-markdown 0.4.2\n"
+"Project-Id-Version: geany-markdown 0.4.3\n"
 "Report-Msgid-Bugs-To: \n"
 "Last-Translator: geany-markdown maintainers <maintainers@example.org>\n"
-"PO-Revision-Date: 2026-12-27 22:00+0000\n"
+"PO-Revision-Date: 2026-12-28 12:00+0000\n"
 "Language-Team: Chinese (Simplified)\n"
 "Language: zh_CN\n"
 "MIME-Version: 1.0\n"
@@ -14,8 +14,38 @@ msgstr ""
 msgid "Markdown Preview"
 msgstr "Markdown 预览"
 
+msgid "Markdown Preview: Copy selection"
+msgstr "Markdown 预览：复制选中内容"
+
+msgid "Markdown Preview: Select all"
+msgstr "Markdown 预览：全选"
+
+msgid "Markdown Preview: Zoom in"
+msgstr "Markdown 预览：放大"
+
+msgid "Markdown Preview: Zoom out"
+msgstr "Markdown 预览：缩小"
+
+msgid "Markdown Preview: Reset zoom to 1:1"
+msgstr "Markdown 预览：缩放复位 1:1"
+
+msgid "Markdown Preview: Search preview"
+msgstr "Markdown 预览：搜索预览"
+
+msgid "Markdown Preview: Refresh preview"
+msgstr "Markdown 预览：刷新预览"
+
+msgid "Markdown Preview: Toggle position"
+msgstr "Markdown 预览：切换位置"
+
 msgid "Export Markdown as HTML..."
 msgstr "导出 Markdown 为 HTML..."
+
+msgid "Refresh Markdown Preview"
+msgstr "刷新 Markdown 预览"
+
+msgid "Toggle Preview Position (Sidebar / Message Window)"
+msgstr "切换预览位置（侧边栏 / 消息窗口）"
 
 msgid "The current document does not have a Markdown filetype."
 msgstr "当前文档不是 Markdown 文件类型。"
@@ -74,6 +104,15 @@ msgstr "选择模板文件"
 msgid "Theme:"
 msgstr "主题："
 
+msgid "Light"
+msgstr "浅色"
+
+msgid "Dark"
+msgstr "深色"
+
+msgid "Follow editor"
+msgstr "跟随编辑器"
+
 msgid "GFM:"
 msgstr "GFM："
 
@@ -104,11 +143,32 @@ msgstr "目录深度："
 msgid "Zoom:"
 msgstr "缩放："
 
+msgid "Custom CSS:"
+msgstr "自定义 CSS："
+
+msgid "Select Custom CSS File"
+msgstr "选择自定义 CSS 文件"
+
+msgid "Clear"
+msgstr "清空"
+
 msgid "Copy"
 msgstr "复制"
+
+msgid "Copy as Plain Text"
+msgstr "复制为纯文本"
 
 msgid "Select All"
 msgstr "全选"
 
-msgid "Copy as Plain Text"
-msgstr "复制为纯文本"
+msgid "Search preview..."
+msgstr "在预览中搜索..."
+
+msgid "Previous"
+msgstr "上一个"
+
+msgid "Next"
+msgstr "下一个"
+
+msgid "Close"
+msgstr "关闭"

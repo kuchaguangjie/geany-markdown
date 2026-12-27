@@ -64,6 +64,13 @@ void markdown_viewer_sync_scroll(MarkdownViewer *self, gdouble ratio);
 gboolean markdown_viewer_key_press(MarkdownViewer *self, GdkEventKey *event);
 gboolean markdown_viewer_handle_key(MarkdownViewer *self, guint keyval, guint state);
 void markdown_viewer_set_zoom_level(MarkdownViewer *self, gdouble level, gboolean persist);
+void markdown_viewer_do_copy(MarkdownViewer *self);
+void markdown_viewer_do_select_all(MarkdownViewer *self);
+void markdown_viewer_do_zoom_in(MarkdownViewer *self);
+void markdown_viewer_do_zoom_out(MarkdownViewer *self);
+void markdown_viewer_do_zoom_reset(MarkdownViewer *self);
+void markdown_viewer_open_search(MarkdownViewer *self);
+void markdown_viewer_check_auto_theme(MarkdownViewer *self);
 
 G_END_DECLS
 

@@ -336,7 +336,7 @@ has   p2-dialog-set-html  "$conf_src" '"allow-html", allow_html_on'
 viewer_src=$(tr -s ' \t\n' ' ' < plugin/viewer.c)
 has   p2-viewer-use-gfm   "$viewer_src" 'markdown_config_get_bool(self->priv->conf, "gfm", TRUE)'
 has   p2-viewer-use-html  "$viewer_src" 'markdown_config_get_bool(self->priv->conf, "allow_html", FALSE)'
-has   p2-viewer-use-theme "$viewer_src" 'markdown_config_get_str(self->priv->conf, "theme", "light")'
+has   p2-viewer-use-theme "$viewer_src" 'markdown_config_get_str(self->priv->conf, "theme", "auto")'
 
 # P3: scroll sync and save refresh
 plugin_src=$(tr -s ' \t\n' ' ' < plugin/plugin.c)
@@ -355,7 +355,8 @@ has   p3-save-now         "$plugin_src" 'markdown_viewer_update_now(viewer)'
 has   p4-export-doc-ex    "$viewer_src" 'md_render_document_ex'
 exp_fn=$(awk '/markdown_viewer_get_export_html\(MarkdownViewer \*self\)/,/^}/' plugin/viewer.c)
 has   p4-export-fn-shared "$exp_fn" 'md_render_document_ex'
-has   p4-export-fn-css    "$exp_fn" 'NULL, NULL, opts, theme, NULL'
+exp_fn=$(printf '%s' "$exp_fn" | tr -s ' \t\n' ' ')
+has   p4-export-fn-css    "$exp_fn" 'NULL, NULL, opts, theme, extra_css)'
 has   p4-plugin-export    "$plugin_src" 'markdown_viewer_get_export_html(viewer)'
 has   p4-default-basename "$plugin_src" 'g_path_get_basename'
 has   p4-default-ext      "$plugin_src" 'g_strconcat(base, ".html", NULL)'
@@ -706,6 +707,253 @@ check_kw php        'function f() {}'
 cpp_nohl=$(printf '```cpp\nclass A {};\n```\n' | "$BIN" --no-highlight)
 hasnt p18-nohl-tok   "$cpp_nohl" 'tok-kw'
 has   p18-nohl-class "$cpp_nohl" 'class="language-cpp"'
+
+
+# --- P19 preview shortcuts via Geany plugin keybindings (Ctrl+Shift combos, no plain Ctrl) ---
+kb_count=$(grep -c 'keybindings_register_plugin(' plugin/plugin.c || true)
+[ "$kb_count" -ge 6 ] && ok || bad "expected at least 6 keybindings_register_plugin calls, got $kb_count"
+has p19-kb-mods-shift  "$plugin_src" 'GDK_CONTROL_MASK | GDK_SHIFT_MASK'
+has p19-kb-copy-label  "$plugin_src" '_("Markdown Preview: Copy selection")'
+has p19-kb-all-label   "$plugin_src" '_("Markdown Preview: Select all")'
+has p19-kb-zin-label   "$plugin_src" '_("Markdown Preview: Zoom in")'
+has p19-kb-zout-label  "$plugin_src" '_("Markdown Preview: Zoom out")'
+has p19-kb-reset-label "$plugin_src" '_("Markdown Preview: Reset zoom to 1:1")'
+has p19-kb-search-label "$plugin_src" '_("Markdown Preview: Search preview")'
+has p19-kb-cb          "$plugin_src" 'on_kb_shortcut'
+handle_fn=$(tr -s ' \t\n' ' ' < plugin/viewer.c)
+handle_fn=$(printf '%s' "$handle_fn" | sed -n 's/.*markdown_viewer_handle_key(MarkdownViewer \*self, guint keyval, guint state) {\(.*\)} gboolean markdown_viewer_key_press.*/\1/p')
+has p19-handle-ctrl-shift "$handle_fn" 'GDK_CONTROL_MASK) || !(state & GDK_SHIFT_MASK)'
+has p19-handle-copy-case  "$handle_fn" 'case GDK_KEY_c:'
+has p19-handle-search-case "$handle_fn" 'case GDK_KEY_f:'
+
+
+# --- P20 context menu order: Copy, Copy as Plain Text, Select All ---
+l_copy=$(grep -n '_("Copy")' plugin/viewer.c | head -n 1 | cut -d: -f1)
+l_plain=$(grep -n '_("Copy as Plain Text")' plugin/viewer.c | head -n 1 | cut -d: -f1)
+l_sel=$(grep -n '_("Select All")' plugin/viewer.c | head -n 1 | cut -d: -f1)
+[ -n "$l_copy" ] && [ -n "$l_plain" ] && [ -n "$l_sel" ] && \
+  [ "$l_copy" -lt "$l_plain" ] && [ "$l_plain" -lt "$l_sel" ] && ok || \
+  bad "context menu item order wrong (Copy=$l_copy, CopyPlain=$l_plain, SelectAll=$l_sel)"
+has p20-copy-sens      "$viewer_src" 'gtk_widget_set_sensitive(self->priv->ctx_copy_item, has_sel)'
+has p20-plain-sensitive "$viewer_src" 'gtk_widget_set_sensitive(self->priv->ctx_copy_plain_item, has_sel)'
+
+# --- P21 theme three-state: light / dark / auto (default auto) ---
+l_st=$(printf '# T\n\nText\n' | "$BIN" --standalone --theme light)
+d_st=$(printf '# T\n\nText\n' | "$BIN" --standalone --theme dark)
+a_st=$(printf '# T\n\nText\n' | "$BIN" --standalone --theme auto)
+has   p21-light-bg    "$l_st" 'background-color: #ffffff'
+hasnt p21-light-notdk "$l_st" 'background-color: #0d1117'
+has   p21-dark-bg     "$d_st" 'background-color: #0d1117'
+hasnt p21-dark-notlt  "$d_st" 'background-color: #ffffff'
+has   p21-cli-auto-ok "$a_st" 'background-color: #ffffff'
+expect_rc p21-bad-theme 2 "$BIN" --standalone --theme blue
+has p21-help-auto "$help_out" 'light|dark|auto'
+has p21-conf-theme-auto "$conf_src" 'theme=auto'
+has p21-conf-opt-light "$conf_src" '_("Light")'
+has p21-conf-opt-dark  "$conf_src" '_("Dark")'
+has p21-conf-opt-auto  "$conf_src" '_("Follow editor")'
+has p21-theme-bg-enforce "$viewer_src" 'replace_all(self, tmpl, "@@bg_color@@", theme == MD_THEME_DARK ? "#0d1117" : "#ffffff")'
+has p21-theme-important "$viewer_src" 'background-color: %s !important'
+has p21-auto-detect     "$viewer_src" 'SCI_STYLEGETBACK'
+has p21-auto-sync-call  "$plugin_src" 'markdown_viewer_check_auto_theme'
+
+# --- P22 preview search bar ---
+has p22-search-id       "$viewer_src" 'md-searchbar'
+has p22-search-input    "$viewer_src" 'md-search-input'
+has p22-search-open-js  "$viewer_src" 'window.mdPreviewSearchOpen'
+has p22-search-hit      "$viewer_src" 'mark.md-search-hit'
+has p22-search-nomatch  "$viewer_src" 'md-search-nomatch'
+has p22-search-shift    "$viewer_src" 'e.shiftKey'
+has p22-search-esc      "$viewer_src" "e.key==='Escape'"
+has p22-search-js-open  "$viewer_src" 'window.mdPreviewSearchOpen();'
+
+# --- P23 code block Copy buttons on all code blocks (labeled and unlabeled) ---
+cb_lbl=$(printf '```python\ndef f():\n    return 1\n```\n' | "$BIN")
+cb_unl=$(printf '```\nplain block\n```\n' | "$BIN")
+has p23-lbl-btn     "$cb_lbl" 'class="code-copy-btn"'
+has p23-unl-btn     "$cb_unl" 'class="code-copy-btn"'
+hasnt p23-unl-label "$cb_unl" 'code-lang'
+has p23-light-css   "$light" '.code-copy-btn'
+has p23-dark-css    "$dark" '.code-copy-btn'
+has light-copy-bg   "$light" 'background: #ffffff'
+has dark-copy-bg    "$dark" 'background: #1c2128'
+if python3 - "$BIN" <<'PYEOF'
+import subprocess, sys
+binp = sys.argv[1]
+doc = b'```python\nx = 1\n```\n\n```\ny = 2\n```\n\n```cpp\nint z;\n```\n'
+out = subprocess.check_output([binp], input=doc).decode('utf-8')
+# Remove trailing script after last code block for structural check
+script_pos = out.find('<script>')
+body = out[:script_pos] if script_pos != -1 else out
+pres = body.count('<pre')
+btns = body.count('class="code-copy-btn"')
+# Ensure no <button> appears inside any <pre>...</pre>
+pos = 0
+while True:
+    a = body.find('<pre', pos)
+    if a == -1:
+        break
+    b = body.find('</pre>', a)
+    if b == -1:
+        sys.exit(1)
+    if '<button' in body[a:b]:
+        sys.exit(1)
+    pos = b + 6
+sys.exit(0 if (pres == 3 and btns == 3 and 'mdBridge' in out) else 1)
+PYEOF
+then ok; else bad "code copy buttons missing or placed inside <pre>"; fi
+
+
+# --- P24 task list checkbox writeback source invariants ---
+has p24-task-cmd       "$viewer_src" 'strcmp(cmd, "task")'
+has p24-undo-begin     "$viewer_src" 'SCI_BEGINUNDOACTION'
+has p24-undo-end       "$viewer_src" 'SCI_ENDUNDOACTION'
+has p24-replace-target "$viewer_src" 'SCI_REPLACETARGET'
+has p24-fromline       "$viewer_src" 'SCI_POSITIONFROMLINE'
+has p24-enable-js      "$viewer_src" "removeAttribute('disabled')"
+has p24-idx-attr       "$viewer_src" 'data-md-task-idx'
+has p24-ignore-guard   "$viewer_src" 'handle_task_toggle'
+
+# --- P25 current section highlight source invariants ---
+has p25-active-css     "$viewer_src" '.md-toc-active'
+has p25-scroll-listen  "$viewer_src" "addEventListener('scroll'"
+has p25-rect-top       "$viewer_src" 'getBoundingClientRect'
+has p25-mark-fn        "$viewer_src" 'markLink'
+
+# --- P26 custom CSS config, GUI and rendering checks ---
+has p26-conf-key       "$conf_src" '"render", "custom_css"'
+has p26-conf-label     "$conf_src" '_("Custom CSS:")'
+has p26-conf-clear     "$conf_src" '_("Clear")'
+has p26-conf-unselect  "$conf_src" 'gtk_file_chooser_unselect_all'
+has p26-conf-button    "$conf_src" 'widgets.custom_css_button'
+css_fn=$(awk '/^load_user_css\(MarkdownViewer \*self\)/,/^}/' plugin/viewer.c)
+has p26-load-warn      "$css_fn" 'g_warning'
+has p26-load-cont      "$css_fn" 'continuing without custom CSS'
+has p26-get-str-use    "$css_fn" 'markdown_config_get_str(self->priv->conf, "custom_css", "")'
+has p26-preview-loads  "$viewer_src" 'load_user_css(self)'
+has p26-export-extracs "$exp_fn" 'extra_css'
+ucssf="$TMPD/user-extra.css"
+printf '.user-marker-rule { border-top-color: #abcdef; }\n' > "$ucssf"
+has p26-cli-css-intact "$(printf '# x\n' | "$BIN" --standalone --css "$ucssf")" '#abcdef'
+
+# --- P27 GFM table alignment and footnote bidirectional links / unique ids ---
+ta=$("$BIN" tests/cases/25-table-align.md)
+has ta-left-attr  "$ta" 'align="left"'
+has ta-left-css   "$ta" 'style="text-align: left"'
+has ta-center-attr "$ta" 'align="center"'
+has ta-center-css "$ta" 'style="text-align: center"'
+has ta-right-attr "$ta" 'align="right"'
+has ta-right-css  "$ta" 'style="text-align: right"'
+has ta-plain-th   "$ta" '<th>Plain</th>'
+hasnt ta-plain-style "$ta" '<th style='
+
+if python3 - "$BIN" <<'PYEOF'
+import subprocess, sys, re
+binp = sys.argv[1]
+docs = [
+    open('tests/cases/11-footnote.md', 'rb').read(),
+    open('tests/cases/26-footnote-bidir.md', 'rb').read(),
+    b'ref1[^x] ref2[^x] ref3[^y]\n\n[^x]: note x\n\n[^y]: note y\n\n# fnref-1-1\n\n# fn-x\n'.decode('utf-8').encode('utf-8'),
+]
+for md in docs:
+    for fl in ([], ['--standalone', '--toc']):
+        out = subprocess.check_output([binp] + fl, input=md).decode('utf-8')
+        ids = re.findall(r'id="([^"]*)"', out)
+        if len(ids) != len(set(ids)):
+            sys.exit(1)
+        # forward links: every footnote li id has at least one href to it
+        lis = re.findall(r'<li id="([^"]*)">', out)
+        hrefs = re.findall(r'href="#([^"]*)"', out)
+        if not lis:
+            sys.exit(1)
+        for li in lis:
+            if li not in hrefs:
+                sys.exit(1)
+        # back links: every footnote-backref href has an existing target id and class footnote-backref exists
+        backs = re.findall(r'<a href="#([^"]*)" class="footnote-backref"', out)
+        if len(backs) < len(lis):
+            sys.exit(1)
+        for b in backs:
+            if b not in ids:
+                sys.exit(1)
+sys.exit(0)
+PYEOF
+then ok; else bad "footnote bidirectional links or id uniqueness check failed"; fi
+
+
+# --- P28 cache + slug hash scaling + benchmark assertions ---
+core_src=$(tr -s ' \t\n' ' ' < core/markdown_render.c)
+hdr_src=$(cat core/markdown_render.h)
+has p28-cache-hit-fn   "$hdr_src" 'md_render_cache_hits'
+has p28-cache-miss-fn  "$hdr_src" 'md_render_cache_misses'
+has p28-cache-clear-fn "$hdr_src" 'md_render_cache_clear'
+has p28-slugset-core   "$core_src" 'SlugSet'
+has p28-cache-store    "$core_src" 'cache_store'
+
+if ${CC:-cc} -O2 -std=gnu99 -Wall -Wextra -Werror -Icore -Iplugin -Ivendor/md4c \
+    tests/test-core-extra.c core/markdown_render.c vendor/md4c/md4c.c \
+    vendor/md4c/md4c-html.c vendor/md4c/entity.c -o "$TMPD/test-core-extra" 2>"$TMPD/unit-cc.log"; then
+    unit_out=$("$TMPD/test-core-extra")
+    has p28-unit-passed "$unit_out" 'CORE UNIT ASSERTIONS PASSED:'
+    unit_n=$(printf '%s' "$unit_out" | sed -n 's/CORE UNIT ASSERTIONS PASSED: //p')
+    [ "${unit_n:-0}" -ge 20 ] && ok || bad "expected >=20 core unit assertions, got $unit_n"
+else
+    bad "failed to compile tests/test-core-extra.c: $(cat "$TMPD/unit-cc.log")"
+fi
+
+# 1 MB cold CLI render time < 1.5s check
+if python3 - "$BIN" <<'PYEOF'
+import subprocess, sys, time
+binp = sys.argv[1]
+para = "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor. " * 7 + "\n\n"
+doc = "".join(f"## Perf Heading {i}\n\n{para}" for i in range(2000)).encode()
+assert len(doc) >= 1000000, len(doc)
+t0 = time.monotonic()
+out = subprocess.check_output([binp, "--standalone", "--toc"], input=doc)
+ms = (time.monotonic() - t0) * 1000.0
+sys.exit(0 if (ms < 1500.0 and len(out) > 0) else 1)
+PYEOF
+then ok; else bad "1 MB / 2000 headings CLI render took >= 1.5 s"; fi
+
+# --- P29 Tools menu items and P30 release/CI checks ---
+has p29-refresh-label  "$plugin_src" '_("Refresh Markdown Preview")'
+has p29-toggle-label   "$plugin_src" '_("Toggle Preview Position (Sidebar / Message Window)")'
+has p29-refresh-conn   "$plugin_src" 'g_signal_connect(g_refresh_menu, "activate"'
+has p29-toggle-conn    "$plugin_src" 'g_signal_connect(g_toggle_pos_menu, "activate"'
+tg_fn=$(awk '/^static void do_toggle_pos\(MarkdownViewer \*viewer\)/,/^}/' plugin/plugin.c)
+has p29-toggle-setpos  "$tg_fn" 'markdown_config_set_view_pos'
+has p29-toggle-save    "$tg_fn" 'markdown_config_save(conf)'
+has p29-menu-kb-bind   "$plugin_src" 'KB_PREVIEW_MENU_REFRESH'
+has p30-ci-combined    "$(cat .github/workflows/ci.yml)" 'make lint && make test && make plugin'
+has p30-ci-deps        "$(cat .github/workflows/ci.yml)" 'libwebkit2gtk-4.1-dev'
+has p30-version-043    "$("$BIN" --version)" '0.4.3'
+has p30-changelog-043  "$(head -5 CHANGELOG.md)" '## 0.4.3'
+
+# --- P30 make dist tarball excludes bin/build/.git and builds standalone ---
+mkdir -p "$TMPD/dist-out"
+dist_out=$(DIST_DIR="$TMPD/dist-out" make -s dist)
+has p30-dist-check "$dist_out" 'DIST CHECK: PASS'
+pkg_tar="$TMPD/dist-out/geany-markdown-0.4.3.tar.gz"
+[ -s "$pkg_tar" ] && ok || bad "make dist tarball missing"
+if tar -tzf "$pkg_tar" | grep -Eq '(^|/)(bin|build|\.git)(/|$)'; then
+    bad "dist tarball contains bin/build/.git entries"
+else
+    ok
+fi
+mkdir -p "$TMPD/dist-unpack"
+tar -xzf "$pkg_tar" -C "$TMPD/dist-unpack"
+exd=$(find "$TMPD/dist-unpack" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+if make -C "$exd" >/dev/null 2>&1 && "$exd/bin/md2html" --version | grep -qF '0.4.3'; then
+    ok
+else
+    bad "extracted dist tarball failed to build cleanly"
+fi
+
+# --- P31 verify-behavior script self-check ---
+behav_out=$(bash tests/verify-behavior.sh .)
+has p31-behav-ok "$behav_out" 'BEHAVIOR SUMMARY:'
+behav_f=$(printf '%s' "$behav_out" | sed -n 's/.*fail=\([0-9]*\)$/\1/p')
+[ "$behav_f" = "0" ] && ok || bad "verify-behavior reported fail != 0: $behav_out"
 
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

@@ -70,12 +70,13 @@ Calls `render_html_internal` with `eff_opts` and fills `DEFAULT_TEMPLATE` (or cu
 
 | Group | Key | GObject property | Type | Default | Where it is read / used |
 |-------|-----|------------------|------|---------|-------------------------|
-| `[render]` | `theme` | `theme` | string (`light`/`dark`) | `light` | `viewer.c` `viewer_render_opts` (preview + export theme) |
+| `[render]` | `theme` | `theme` | string (`light`/`dark`/`auto`) | `auto` | `viewer.c` `resolve_preview_theme` (explicit theme colors or auto from editor bg) |
 | `[render]` | `gfm` | `gfm` | bool | `true` | `viewer.c` `viewer_render_opts` (`MD_OPT_GFM`) |
 | `[render]` | `allow_html` | `allow-html` | bool | `false` | `viewer.c` `viewer_render_opts` (`MD_OPT_SAFE` inverted) |
 | `[render]` | `scroll_sync` | `scroll-sync` | bool | `true` | `plugin.c` `scroll_sync_idle_cb` |
 | `[render]` | `toc` | `toc` | bool | `true` | `viewer.c` `viewer_render_opts` (`MD_OPT_TOC` vs `MD_OPT_NO_TOC`) |
 | `[render]` | `toc_depth` | `toc-depth` | int 1–6 | `2` | `viewer.c` `viewer_render_opts` (`MD_OPT_TOC_DEPTH(n)`, fallback `2`) |
+| `[render]` | `custom_css` | `custom-css` | string (path) | `""` | `viewer.c` `load_user_css` (preview `@@css@@` and export `extra_css`) |
 | `[render]` | `zoom` | `zoom` | double 0.5–3.0 | `1.0` | `viewer.c` `viewer_conf_zoom` and zoom shortcuts (`webkit_web_view_set_zoom_level`) |
 | `[general]` | `template` | `template-file` | string | `""` (uses `template.html` beside config) | `viewer.c` `template_replace` (preview only) |
 | `[view]` | `position` | `view-pos` | int 0/1 | `0` | `plugin.c` (sidebar vs message window notebook) |
@@ -85,7 +86,7 @@ Calls `render_html_internal` with `eff_opts` and fills `DEFAULT_TEMPLATE` (or cu
 - **Preferences UI (`markdown_config_gui`)**: 13-row table using `GtkGrid` (via `markdown-gtk-compat.h`):
   - Rows 0–5: Position (radio buttons), Font, Code Font, BG Color, FG Color, Template.
   - Row 6: Theme (`light`/`dark` `GtkComboBoxText`), row 7: GFM check, row 8: Allow HTML check, row 9: Scroll Sync check.
-  - Row 10: `Show TOC` check (`toc_check`), row 11: `TOC depth` `GtkSpinButton` range 1.0–6.0 step 1.0 digits 0 (`toc_depth_spin`), row 12: `Zoom` `GtkSpinButton` range 0.5–3.0 step 0.1 digits 1 (`zoom_spin`).
+  - Row 10: `Show TOC` check (`toc_check`), row 11: `TOC depth` `GtkSpinButton` range 1.0–6.0 step 1.0 digits 0 (`toc_depth_spin`), row 12: `Zoom` `GtkSpinButton` range 0.5–3.0 step 0.1 digits 1 (`zoom_spin`), row 13: `Custom CSS` file chooser + `Clear` button (`custom_css_button` inside an hbox, `on_custom_css_clear` calls `gtk_file_chooser_unselect_all`). Theme row uses `gtk_combo_box_text` with `_("Light")`, `_("Dark")`, `_("Follow editor")` (indices 0/1/2 map to `light`/`dark`/`auto`).
   - Labels use `gtk_label_set_xalign` and `gtk_box_new` (no deprecated `GtkMisc`/`gtk_hbox_new`), non-deprecated `G_DEFINE_TYPE_WITH_PRIVATE` (`markdown_config_get_instance_private`). The dialog `"response"` signal is connected with `g_signal_connect_object(..., G_CONNECT_SWAPPED)` so it auto-disconnects if `MarkdownConfig` is disposed first.
   - `on_dialog_response` on OK/APPLY collects widget values and calls `g_object_set` (`theme`, `gfm`, `allow-html`, `scroll-sync`, `toc`, `toc-depth`, `zoom`, etc.), cancels any pending save idle (`handle > 0`), and calls `markdown_config_save` immediately so `markdown.conf` is written synchronously.
 - `markdown_config_set_double(conf, "zoom", z)` (used by zoom shortcuts) writes the keyfile directly and schedules the existing debounced idle save — it does not emit `notify`, avoiding reload loops during rapid zooming.
@@ -97,23 +98,9 @@ Calls `render_html_internal` with `eff_opts` and fills `DEFAULT_TEMPLATE` (or cu
 - Scroll position restore is scheduled via `g_idle_add(restore_scroll_idle, self)` on `WEBKIT_LOAD_FINISHED` (`scroll_handle` deduplicated). All pending sources and signal handlers are cleaned up in `finalize` guarded by `> 0` / non-NULL checks.
 - Scroll sync: `SCN_UPDATEUI` in `editor-notify` schedules a single `scroll_sync_idle_cb` idle which checks `scroll_sync`, preview visibility, current Markdown document and `sci`, computes `ratio = first_line / (line_count - 1)` clamped to `[0, 1]`, and calls `markdown_viewer_sync_scroll` → `webkit_web_view_evaluate_javascript` with `window.scrollTo(0, ratio * (document.documentElement.scrollHeight - window.innerHeight))` (`g_ascii_formatd` for locale-independent decimals).
 
-### Keyboard copy, select-all, and zoom (P7, P10, P15)
+### Preview keyboard dispatch history (P7/P10/P15, superseded by P19)
 
-- **Binding directly on the WebView itself**: `md_plugin_init` runs:
-  - `g_signal_connect(viewer, "key-press-event", G_CALLBACK(on_viewer_key_press), NULL);` on `viewer` (the `MarkdownViewer`, which *is* a `WebKitWebView`), never on an outer scrolled window or on Geany's main window.
-  - On GTK >= 3.24, creates `GtkEventController *key_ctrl = gtk_event_controller_key_new(viewer)` and connects `"key-pressed"` to `on_viewer_key_pressed_ctrl`, then `g_object_unref(key_ctrl)` (the widget owns its reference). `GtkEventControllerKey` runs in GTK's controller phase on the webview subtree, so key events arriving at WebKitGTK's internal child widgets still reach the handler.
-- **No outer focus check**: Neither `on_viewer_key_press` nor `markdown_viewer_key_press` nor `markdown_viewer_handle_key` calls `gtk_widget_is_focus()`. Because handlers live only on the preview `webview` and its controller, they only ever see events targeted at the preview subtree — editor key presses never enter these handlers at all.
-- **Shared dispatch (`markdown_viewer_handle_key`)**:
-  - Requires `(state & GDK_CONTROL_MASK)` and rejects Alt/Super/Hyper combinations.
-  - `GDK_KEY_c`/`GDK_KEY_C` → `webkit_web_view_execute_editing_command(..., WEBKIT_EDITING_COMMAND_COPY)`, returns `TRUE`.
-  - `GDK_KEY_a`/`GDK_KEY_A` → `WEBKIT_EDITING_COMMAND_SELECT_ALL`, returns `TRUE`.
-  - `GDK_KEY_0`/`GDK_KEY_KP_0` → `markdown_viewer_set_zoom_level(self, 1.0, TRUE)`, returns `TRUE`.
-  - `GDK_KEY_equal`/`GDK_KEY_plus`/`GDK_KEY_KP_Add` → `markdown_viewer_change_zoom(self, +1)` (`+0.1`), returns `TRUE`.
-  - `GDK_KEY_minus`/`GDK_KEY_KP_Subtract` → `markdown_viewer_change_zoom(self, -1)` (`-0.1`), returns `TRUE`.
-  - Any other key returns `FALSE` so normal WebKit/browser keys and Geany shortcuts work normally.
-  - When a handler returns `TRUE`, GTK stops event propagation (the controller also stops the event before default `key-press-event` handlers run), so the editing command runs once and Geany's main-window accelerators never see `Ctrl+C`/`Ctrl+A` from the preview.
-- **Zoom levels**: `markdown_viewer_change_zoom` converts current `webkit_web_view_get_zoom_level()` to integer tenths (`(gint)(cur * 10.0 + 0.5)`), adds `±1`, clamps to `5..30` (`0.5`–`3.0`), and calls `markdown_viewer_set_zoom_level(..., persist=TRUE)` which calls `webkit_web_view_set_zoom_level` and `markdown_config_set_double(conf, "zoom", level)`. Persisted zoom is applied when the viewer is created with `conf`, on `notify::zoom` (preferences changes), and after `webkit_web_view_load_html` in `update_view`.
-- **Preview context menu**: Connected in `markdown_viewer_init` via `"context-menu"`. Labels are `_()`-wrapped (`Copy`, `Select All`, `Copy as Plain Text`). Sensitivity of Copy items is synced from WebKit's default menu `WEBKIT_CONTEXT_MENU_ACTION_COPY` item sensitivity (grayed when selection is empty). `Copy as Plain Text` evaluates `window.getSelection().toString()` asynchronously (holding a reference to viewer) and writes it via `gtk_clipboard_set_text` on `GDK_SELECTION_CLIPBOARD`.
+In 0.4.2, preview handled plain `Ctrl+C`/`Ctrl+A` and `Ctrl+0`/`Ctrl+-`/`Ctrl+=` through webview bindings. Real-desktop testing showed Geany main-window accelerators intercepted those plain-Ctrl combinations. In 0.4.3 all preview shortcuts are unified under user-configurable `Ctrl+Shift` Geany plugin keybindings (see the P19 section above); the old non-Shift bindings have been removed. Context menu Copy/Clear behavior is described in the P20 section.
 
 #### Manual verification for P10 (desktop X11/XWayland)
 
@@ -163,7 +150,105 @@ Calls `render_html_internal` with `eff_opts` and fills `DEFAULT_TEMPLATE` (or cu
 - **`install.sh`**: Bash `set -e`/`set -u`. Supports `--prefix` (default `$HOME/.local`), `--uninstall`, `--config-dir` (or `GEANY_CONFIG_DIR`, `$XDG_CONFIG_HOME/geany`, `~/.config/geany`), `--help`. Backs up files as `.bak.YYYYmmddHHMMSS` (falls back to `.PID` suffix on same-second collisions) and updates `[plugins]` via POSIX `awk` in both `geany.conf` and `session.conf` while preserving all other sections, keys, comments, and existing `active_plugins` tokens (de-duplicating `markdown.so`). Writes through temp files + `cat > file` to preserve inode and permissions, warns on running `pgrep -x geany` processes, and prompts for full Geany restart. All messages are in English.
 - **CI (`.github/workflows/ci.yml`)**:
   - Job `core-cli-no-gtk` on `ubuntu-latest` installs only `build-essential` and `gettext` (no GTK/WebKit dev packages) and runs `make lint`, `make`, `make test`.
-  - Job `plugin-with-gtk` on `ubuntu-latest` installs `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libgeany-dev`, `gettext` and runs `make lint` (now including `plugin/`), `make`, `make test`, `make plugin`, `make translations`.
+  - Job `plugin-with-gtk` on `ubuntu-latest` installs `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libgeany-dev`, `gettext` and runs `make lint && make test && make plugin` (and `make translations`).
+
+## Architecture for 0.4.3 Additions (P19-P31)
+
+### Preview keybindings via Geany (`plugin.c`, P19)
+
+Geany's main-window plain-Ctrl accelerators intercept keys before composite WebView widgets reliably see them, and focus-based discrimination failed. Therefore:
+- `md_plugin_init` calls `keybindings_register_plugin` for six actions with `GDK_CONTROL_MASK | GDK_SHIFT_MASK` defaults and labels starting with `Markdown Preview: ` so they appear in Geany's Keybindings preferences and can be rebound by users:
+  - `KB_PREVIEW_COPY` (`GDK_KEY_c`): Copy selection
+  - `KB_PREVIEW_SELECT_ALL` (`GDK_KEY_a`): Select all
+  - `KB_PREVIEW_ZOOM_IN` (`GDK_KEY_plus`): Zoom in
+  - `KB_PREVIEW_ZOOM_OUT` (`GDK_KEY_minus`): Zoom out
+  - `KB_PREVIEW_ZOOM_RESET` (`GDK_KEY_0`): Reset 1:1
+  - `KB_PREVIEW_SEARCH` (`GDK_KEY_f`): Search preview
+- Two menu commands (`KB_PREVIEW_MENU_REFRESH`, `KB_PREVIEW_MENU_TOGGLE_POS`, P29) are also registered with default key `0` (unassigned) so users can bind them without stealing defaults.
+- All keybinding callbacks point to `on_kb_shortcut(guint keyid)` (`GeanyKeyCallback`), which acts on `g_viewer` through viewer action methods (`markdown_viewer_do_copy`, `..._select_all`, `..._zoom_in/out/reset`, `..._open_search`, `do_refresh_now`, `do_toggle_pos`) and returns `TRUE` for handled IDs. They do not discriminate by focus — combos are deliberately distinct from editor shortcuts, and editor `Ctrl+C`/`Ctrl+A` are never touched.
+- The webview-local `key-press-event` / `GtkEventControllerKey` bindings remain attached only to the preview webview as fallback, but `markdown_viewer_handle_key` now requires **both** `GDK_CONTROL_MASK` and `GDK_SHIFT_MASK` (`if (!(state & GDK_CONTROL_MASK) || !(state & GDK_SHIFT_MASK)) return FALSE;`), so non-Shift bindings are completely removed.
+- Context menu items are appended in exact order `Copy`, `Copy as Plain Text`, `Select All`; `ctx_copy_item` and `ctx_copy_plain_item` are set insensitive when no selection (`has_sel` false), while `ctx_select_all_item` stays sensitive.
+
+### Theme three-state and color enforcement (P21)
+
+- `theme` values: `light`, `dark`, `auto` (default `auto` in `DEFAULT_CONF`, `PROP_THEME` param spec, `get_property`/`set_property` normalization, and `viewer.c` `markdown_config_get_str(conf, "theme", "auto")`).
+- `resolve_preview_theme` returns `MD_THEME_DARK`/`MD_THEME_LIGHT`: explicit `light`/`dark` map directly; `auto` computes `editor_bg_luminance` from `SCI_STYLEGETBACK` (`STYLE_DEFAULT`) with symmetric weights `(206*r + 588*g + 206*b)/1000` (robust to RGB/BGR ordering) and threshold `140` (fallback to parsed `[view] bg_color` hex luminance if `sci` unavailable).
+- `viewer_render_opts` returns the resolved concrete `MD_THEME_*` int for both preview and export, so export via `md_render_document_ex` gets exact `light`/`dark` CSS. CLI `--theme auto` maps to `MD_THEME_LIGHT` since `md2html` has no editor.
+- `template_replace(self, int theme, ...)` fixes the light-appears-dark bug by:
+  1. Building `@@css@@` from `md_theme_css(theme)` plus `html, body { background-color: <theme_bg> !important; color: <theme_fg> !important; }` plus any custom CSS;
+  2. Replacing `@@bg_color@@` with `#ffffff` (light) or `#0d1117` (dark) and `@@fg_color@@` with `#000000` or `#e6edf3` — **never** `[view]` `bg_color`/`fg_color` (those `[view]` strings are only freed). Font family/size placeholders still come from `[view]`.
+- Auto-theme synchronization: `markdown_viewer_get_html` stores `self->priv->applied_theme = resolved_theme`. `markdown_viewer_check_auto_theme` runs only when mode is `auto` and calls `markdown_viewer_update_now` only if current resolved theme differs from `applied_theme`. `plugin.c` calls it on document signals (activate/open/new/reload) and in `scroll_sync_idle_cb` (which already runs throttled on editor `SCN_UPDATEUI`, catching editor color scheme changes without timer polling).
+
+### Preview-only HTML augmentation (`viewer.c`, P22/P24/P25)
+
+`markdown_viewer_get_html` runs core fragment + `template_replace` then applies two preview-only wrappers (neither affects `markdown_viewer_get_export_html` or `md2html` goldens):
+1. `inject_preview_search` inserts `<div id="md-searchbar" ... hidden>` after `<body ...>` and appends `<style>` and `<script>` before `</body>`:
+   - Search CSS defines fixed bar layout, theme-specific bar bg/fg, `mark.md-search-hit` (`#ffe066` bg) and `.md-search-current` (`#ff922b` bg + outline), and `.md-search-nomatch` rules (red input border/background and red `.md-search-count`) plus `[hidden] { display: none !important }` so hiding is reliable despite flex layout.
+   - Search JS exposes `window.mdPreviewSearchOpen` (unhides bar, sets `body.style.paddingTop`, focuses/selects input, runs search) and `window.mdPreviewSearchClose` (unwraps every `<mark>` back into text nodes, normalizes body, hides bar, clears no-match class and padding).
+   - `runSearch()` snapshots matching text nodes via `TreeWalker` (`NodeFilter.SHOW_TEXT`, rejecting `#md-searchbar`, `<script>`, `<style>` and existing marks) before mutating DOM, wraps non-overlapping case-insensitive matches in `<mark>` elements, and `showCurrent()` updates `<current> / <total>` (or `0 / 0` with `.md-search-nomatch` when query non-empty and zero matches).
+   - `keydown` on input handles `Enter` (`shiftKey` → previous, else next) and `Escape` (`Esc` alias handled too) with `preventDefault()` and `stopPropagation()` so Geany never sees them. Buttons wire to `nextHit`/`prevHit`/`close`.
+2. `inject_preview_interactive` appends task-list writeback and TOC active-section scripts:
+   - Tasks: finds GFM task checkboxes (`input.task-list-item-checkbox` or inside `li.task-list-item`), removes `disabled`, tags them with sequential `data-md-task-idx`, and on `change` posts `{cmd:'task', index: ti, checked: !!this.checked}` over `window.webkit.messageHandlers.mdBridge`.
+   - Scroll-spy: builds pairs of `nav.toc a[href^="#"]` and their target elements (`decodeURIComponent` of fragment in try/catch), `updateActive` picks the last heading with `getBoundingClientRect().top <= 110` (defaulting to first at top) and `markLink` applies `.md-toc-active` + `aria-current` only to that link. Runs on `window` `'scroll'` via rAF throttling and on TOC link `click`. Anchor clicks themselves continue through P14 `decide-policy` (JS scroll, no page reload).
+
+### Native bridge and task writeback (P23, P24)
+
+- `markdown_viewer_new` obtains `webkit_web_view_get_user_content_manager`, calls `webkit_user_content_manager_register_script_message_handler(um, "mdBridge")` and connects detailed signal `"script-message-received::mdBridge"` to `on_md_bridge_message`. `finalize` disconnects (guarded `> 0` and `um != NULL`) and unregisters the handler.
+- JS posts strings (`JSON.stringify(obj)`); C converts `JSCValue*` via `jsc_value_to_string` and extracts flat JSON fields using small local parsers (`json_get_str_field` handling `\"`, `\\`, `\n`, `\t`, `\uXXXX` etc., `json_get_int_field` via `strtol` with bounds, `json_bool_value` for `true`/`false`). No external JSON library needed.
+- `cmd == "copy"`: writes decoded `"text"` to system clipboard via `gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), text, -1)` (makes `xclip -o` work reliably in preview).
+- `cmd == "task"` → `handle_task_toggle(self, index, checked)`:
+  - Guards index range and validates `document_get_current()` is a valid Markdown `GeanyDocument` with `editor->sci`.
+  - Walks `SCI_GETCHARACTERPOINTER` lines, matching GFM task pattern (`-`/`*`/`+`, space, `[` + `' '`/`'x'`/`'X'` + `]`, boundary space/EOL) via `match_task_line` which returns byte offset of the inner character (`b + 1` — all preceding chars ASCII so byte offset exact). Tracks task ordinal separately from line number.
+  - When ordinal matches, computes `pos = SCI_POSITIONFROMLINE(line_no) + bracket_off` and performs a single-char target replacement inside `SCI_BEGINUNDOACTION`/`SCI_ENDUNDOACTION` (`SCI_SETTARGETSTART`, `SCI_SETTARGETEND`, `SCI_REPLACETARGET` length 1 with `'x'` or `' '`), so editor Ctrl+Z undoes it in one step and cursor position is untouched.
+  - Reads updated text and calls `markdown_viewer_set_markdown` + `markdown_viewer_update_now` for immediate preview refresh. If ordinal not found (document changed or stale click), returns without modifying anything.
+
+### Core code Copy buttons (P23, `core/markdown_render.c`)
+
+`render_code_blocks` now wraps **every** `<pre><code>` block in `<div class="code-block">...` and appends `<button type="button" class="code-copy-btn">Copy</button>` after `</pre>` (so outside `<pre>`):
+- Labeled blocks also contain `<div class="code-lang">LANG</div>` before `<pre>`; unlabeled blocks omit `code-lang`.
+- When at least one code block was emitted, one `CODE_COPY_SCRIPT` is appended once at the end of the fragment. It installs a single guarded (`window.__mdCodeCopyBound`) delegated `click` listener on `.code-copy-btn`: finds enclosing `.code-block` and its `<pre>`/`code`, reads `textContent`, then posts `{cmd:'copy', text: txt}` to `mdBridge` when available (plugin preview native clipboard), otherwise uses `navigator.clipboard.writeText` with textarea + `execCommand('copy')` fallback (works in exported HTML opened in a browser).
+- `.code-copy-btn` CSS with light/dark colors and `position: absolute; top: 3px; right: 6px` is in both `LIGHT_CSS` and `DARK_CSS`, and `.code-lang` reserves right padding so label and button do not overlap.
+
+### GFM polish passes (P27, `core/markdown_render.c`)
+
+After `add_heading_ids` and before TOC placeholder replacement:
+1. `polish_table_alignment` scans `<th align="` and `<td align="` tags (`find_tag_end` starting before the `align=` opening quote so quote state is correct) and, when no `style=` exists, inserts ` style="text-align: <val>"` before `>` while keeping `align="<val>"`. Unaligned columns have no `align` and are left unchanged (existing `07-table.html` golden unchanged).
+2. `polish_footnote_ids` collects all `id="..."` values (`counts`), finds `<li id="...">` tags whose id is duplicated anywhere (`count > 1` or repeated `<li>`), assigns fresh `-2` suffixes via parallel `old_list`/`new_list` arrays, and rewrites `<li id="OLD">` plus `href="#OLD" id="fnref-` reference links so `<li>` ids never collide with heading slugs like `fn-1`.
+3. `polish_fnref_ids` de-duplicates `<a>` `id="fnref-..."` values colliding with other ids (e.g. heading `# fnref-1-1`), rebuilding each colliding `<a>` tag in place and rewriting matching `href="#OLD" class="footnote-backref"` links in the same positional tag pass (fast path returns `strdup(html)` when there are no duplicates, keeping `11-footnote.html` byte-identical).
+
+### Render cache and slug hash table (P28, `core/markdown_render.c`)
+
+- `SlugSet` is an open-addressing hash table (FNV-1a 64-bit hash, power-of-two buckets starting at 512, grows at load factor 0.5 via linear probing rehash). Each slot stores `key` and `next_k`. `slugset_alloc_candidate(base)`:
+  - Unused `base`: insert `base` (`next_k = 2`), candidate = `base`.
+  - Existing `base`: start `k = slot->next_k`, probe `base-k` until free (only cross-collisions advance `k`), insert candidate, then **re-find** `base` slot (in case insert rehashed) and set `next_k = k + 1`.
+  - Amortized O(1) per heading even for 3000 identical titles (which produce `dup` ... `dup-3000` verified by unit tests).
+- Cache: fixed 8-slot array `g_cache` of `MdCacheEntry` with `used`, `kind` (`1` fragment / `2` document), `age` (LRU clock), deep-copied input key fields (`text`+`len`, `opts`, `theme`, `title`, `tmpl`, `css` — normalized `NULL`/`""` for optional strings), deep-copied `html` and `toc` (with `toc_nonnull` flag).
+  - `md_render_html_ex` and `md_render_document_ex` are thin cache wrappers around `render_html_ex_uncached` / `render_document_ex_uncached` (old implementations unchanged inside).
+  - Hit path: `strdup(e->html)` (and `strdup(e->toc)` when requested) returned as fresh caller-owned buffers (no aliasing/double-free), updates `age` and `g_cache_hits`. On OOM during `strdup` it falls through to a fresh uncached render.
+  - Miss path: increments `g_cache_misses`, renders uncached, and on success stores deep copies into a free slot or the least-recently-used slot (`cache_store` builds a temporary entry first, freeing/rolling back on partial OOM so no half-initialized entries enter the cache). Cache stores nothing on render failure (`html == NULL`).
+  - `md_render_cache_clear()` frees all slots and resets clock and hit/miss counters to 0.
+
+### Custom CSS data flow (P26)
+
+- `load_user_css` reads `markdown_config_get_str(conf, "custom_css", "")`; empty → `NULL`; unreadable → `g_warning` with path and `GError` message and returns `NULL` (rendering continues).
+- Preview `template_replace` appends non-empty CSS after theme CSS and theme enforcement rule inside `@@css@@` (layered over theme; template `@@bg_color@@`/`@@fg_color@@` still theme values).
+- Export `markdown_viewer_get_export_html` sets `extra_css = (user_css && user_css[0]) ? user_css : NULL`, calls `md_render_document_ex(..., NULL, NULL, opts, theme, extra_css)` on a single line and frees `user_css` with `g_free` (`md_render_document_ex` copies `extra_css` internally). Thus with custom CSS set, export equals `md2html --standalone ... --css <file>` byte-for-byte; without custom CSS it equals CLI without `--css`.
+
+### Tools menu commands (P29)
+
+- Tools menu items created in `md_plugin_init` with `_()` labels `Refresh Markdown Preview` and `Toggle Preview Position (Sidebar / Message Window)`, connected via `"activate"` to `on_refresh_menu_activate` / `on_toggle_pos_menu_activate` calling `do_refresh_now` / `do_toggle_pos`.
+- `do_refresh_now` runs `update_markdown_viewer` + `markdown_viewer_update_now` (immediate refresh bypassing idle debounce).
+- `do_toggle_pos` reads `view-pos`, flips Sidebar ↔ Message Window via `markdown_config_set_view_pos` (GObject `set_property` updates `position` in keyfile and emits `notify::view-pos` which moves `g_scrolled_win` between notebooks through `on_view_pos_notify`), then calls `markdown_config_save` immediately. Preferences reads `view-pos` on next open so UI and config stay consistent.
+- Menu pointers are destroyed and nulled in `md_plugin_cleanup` like `g_export_html`. Both menu commands have `keybindings_register_plugin` entries (default key `0`, mods `0`) dispatching through `on_kb_shortcut`.
+
+## Verification, Benchmark, Demo and Dist Tooling (P31)
+
+- `tests/test-core-extra.c` (pure libc, linked only with core and md4c): normal mode runs a fixed set of `CHECK` assertions (25 deterministic assertions covering cache clear/hit/miss/caller-ownership/`toc_out` caching, opts/theme/extra_css key separation, legacy API passthrough, LRU eviction over 12 entries with 8 slots, table alignment styles, footnote unique IDs/backlinks, and 3000 repeated-heading `dup` ... `dup-3000` dedup with zero duplicate ids). Prints `CORE UNIT ASSERTIONS PASSED: 25` and exits non-zero on any failure. `--timing FILE` mode measures cold vs cached document render (`clock_gettime(CLOCK_MONOTONIC)`), verifies byte-identical output and cache hit counters, and prints timing numbers.
+- `make bench` (`tests/bench.sh`): generates `bench-1mb.md` (2000 `## Section i` headings, ~1.14 MB) and `bench-dup.md` (2000 identical `## Repeated Title` headings), times three cold renders with `date +%s%N` asserting every run `< 1500 ms`, times `--out` render and duplicate-title render, runs the unit test binary and cache timing mode, and prints deterministic `BENCH SUMMARY` and `BENCH RESULT: PASS`.
+- `make demo` (`tests/demo.sh`): creates 7 input files in `<out>/inputs/` (empty, large ~1 MB, 2000 headings, aligned tables, tasks, footnotes with collision, polyglot/multilingual code blocks), renders 7 main HTML files plus dark-theme, no-highlight and `--out` variants (10 HTML files total) into `<out>/html/` (`mktemp -d` or `DEMO_OUT_DIR`), checks content markers and absence of unreplaced `@@` placeholders, prints per-file byte/time lines and deterministic `DEMO SUMMARY: files_rendered=10 fail=0 corpus_files=7` plus `DEMO RESULT: PASS`. Leaves output directory on disk for inspection (path printed as `DEMO OUT DIR`).
+- `make dist` (`tests/make-dist.sh [VERSION]`, `DIST_DIR` env override): stages via `tar` excluding `./bin`, `./build`, `./.git`, `./locale`, `*.tar.gz`, coverage files into `geany-markdown-<VERSION>/`, archives `geany-markdown-<VERSION>.tar.gz`, and verifies archive listing has no `bin`/`build`/`.git` path components and contains all required source files.
+- `make verify` (`tests/verify.sh`): runs the whole pipeline twice in two separate `mktemp -d` source trees copied via `tar` excluding build artifacts: `make lint`, `make`, `make test` (parses `pass=N fail=0`), `tests/verify-behavior.sh` (deterministic shell + core unit assertion counts covering P19–P30), `make bench`, `make demo` (into per-run temp dir), `make dist` into per-run temp dir followed by extracting the tarball into another temp dir and running `make lint && make` from the extracted source, and `make translations` when `msgfmt` is available. Produces a canonical `VERIFY RUN k SUMMARY:` string containing only deterministic fields (pass counts, fail=0, PASS flags, deterministic demo file count, i18n status), compares Run 1 and Run 2 strings with exact equality, and prints `VERIFY RESULT: PASS` (exit 0) or exits non-zero.
+- `make coverage` (`tests/coverage-core.sh`): builds core with `--coverage` into a temp dir and runs a broad deterministic CLI flag matrix, stdin edge-case corpus and a C driver over `md_render_html`/`_ex`/`md_render_document`/`_ex` (supporting `CASES_DIR` override so baseline and new code can be measured with the exact same input corpus). Prints `Lines executed:XX.XX% of N` from `gcov` and `CORE_LINE_COVERAGE=XX.XX% of N lines`. Numbers and methodology are recorded in `docs/VERIFICATION.md`.
 
 ## Known limitations
 

@@ -23,6 +23,7 @@
 #include <string.h>
 #include <libintl.h>
 #include <geanyplugin.h>
+#include <gdk/gdkkeysyms.h>
 #include "viewer.h"
 #include "conf.h"
 
@@ -46,6 +47,8 @@ static GeanyPlugin *geany_plugin = NULL;
 static MarkdownViewer *g_viewer = NULL;
 static GtkWidget *g_scrolled_win = NULL;
 static GtkWidget *g_export_html = NULL;
+static GtkWidget *g_refresh_menu = NULL;
+static GtkWidget *g_toggle_pos_menu = NULL;
 static guint g_scroll_sync_idle = 0;
 
 /* Forward declarations */
@@ -56,14 +59,51 @@ static void on_document_save(GObject *obj, GeanyDocument *doc, MarkdownViewer *v
 static void on_document_filetype_set(GObject *obj, GeanyDocument *doc, GeanyFiletype *ft_old, MarkdownViewer *viewer);
 static void on_view_pos_notify(GObject *obj, GParamSpec *pspec, MarkdownViewer *viewer);
 static void on_export_as_html_activate(GtkMenuItem *item, MarkdownViewer *viewer);
+static void on_refresh_menu_activate(GtkMenuItem *item, gpointer data);
+static void on_toggle_pos_menu_activate(GtkMenuItem *item, gpointer data);
 static gboolean on_viewer_key_press(GtkWidget *widget, GdkEventKey *event, gpointer data);
 static void schedule_scroll_sync(MarkdownViewer *viewer);
+static void do_refresh_now(MarkdownViewer *viewer);
+static void do_toggle_pos(MarkdownViewer *viewer);
+static gboolean on_kb_shortcut(guint keyid);
+
+/* Geany plugin keybinding IDs (user-configurable in Edit -> Preferences -> Keybindings). */
+enum
+{
+  KB_PREVIEW_COPY = 0,
+  KB_PREVIEW_SELECT_ALL,
+  KB_PREVIEW_ZOOM_IN,
+  KB_PREVIEW_ZOOM_OUT,
+  KB_PREVIEW_ZOOM_RESET,
+  KB_PREVIEW_SEARCH,
+  KB_PREVIEW_MENU_REFRESH,
+  KB_PREVIEW_MENU_TOGGLE_POS,
+  KB_PREVIEW_COUNT
+};
 #if GTK_CHECK_VERSION(3, 24, 0)
 static gboolean on_viewer_key_pressed_ctrl(GtkEventControllerKey *controller,
   guint keyval, guint keycode, GdkModifierType state, gpointer data);
 #endif
 
+
+static GeanyKeyGroup *g_kb_group = NULL;
+
+static void on_kb_key(guint key_id)
+{
+  on_kb_shortcut(key_id);
+}
+
+static void keybindings_register_plugin(GeanyPlugin *plugin, guint id, guint key,
+  GdkModifierType mods, gboolean (*cb)(guint), const gchar *name, const gchar *label)
+{
+  (void) cb;
+  if (g_kb_group == NULL)
+    g_kb_group = plugin_set_key_group(plugin, "markdown_preview", KB_PREVIEW_COUNT, on_kb_shortcut);
+  keybindings_set_item(g_kb_group, id, on_kb_key, key, mods, name, label, NULL);
+}
+
 /* Plugin entry point on activation. */
+
 static gboolean md_plugin_init(GeanyPlugin *plugin, gpointer data)
 {
   gint page_num;
@@ -99,6 +139,35 @@ static gboolean md_plugin_init(GeanyPlugin *plugin, gpointer data)
 
   /* store as global for plugin_cleanup() */
   g_viewer = MARKDOWN_VIEWER(viewer);
+
+  /* Register preview shortcuts as Geany plugin keybindings using Ctrl+Shift combos.
+   * Geany routes these before its main-window plain-Ctrl accelerators, and users can
+   * rebind them in Geany's Keybindings preferences. Editor Ctrl+C/A etc. are untouched. */
+  keybindings_register_plugin(plugin, KB_PREVIEW_COPY, GDK_KEY_c,
+    GDK_CONTROL_MASK | GDK_SHIFT_MASK, on_kb_shortcut,
+    "markdown_preview_copy", _("Markdown Preview: Copy selection"));
+  keybindings_register_plugin(plugin, KB_PREVIEW_SELECT_ALL, GDK_KEY_a,
+    GDK_CONTROL_MASK | GDK_SHIFT_MASK, on_kb_shortcut,
+    "markdown_preview_select_all", _("Markdown Preview: Select all"));
+  keybindings_register_plugin(plugin, KB_PREVIEW_ZOOM_IN, GDK_KEY_plus,
+    GDK_CONTROL_MASK | GDK_SHIFT_MASK, on_kb_shortcut,
+    "markdown_preview_zoom_in", _("Markdown Preview: Zoom in"));
+  keybindings_register_plugin(plugin, KB_PREVIEW_ZOOM_OUT, GDK_KEY_minus,
+    GDK_CONTROL_MASK | GDK_SHIFT_MASK, on_kb_shortcut,
+    "markdown_preview_zoom_out", _("Markdown Preview: Zoom out"));
+  keybindings_register_plugin(plugin, KB_PREVIEW_ZOOM_RESET, GDK_KEY_0,
+    GDK_CONTROL_MASK | GDK_SHIFT_MASK, on_kb_shortcut,
+    "markdown_preview_zoom_reset", _("Markdown Preview: Reset zoom to 1:1"));
+  keybindings_register_plugin(plugin, KB_PREVIEW_SEARCH, GDK_KEY_f,
+    GDK_CONTROL_MASK | GDK_SHIFT_MASK, on_kb_shortcut,
+    "markdown_preview_search", _("Markdown Preview: Search preview"));
+  /* Menu commands are bindable in Geany Keybindings too (unbound by default). */
+  keybindings_register_plugin(plugin, KB_PREVIEW_MENU_REFRESH, 0,
+    0, on_kb_shortcut,
+    "markdown_preview_menu_refresh", _("Markdown Preview: Refresh preview"));
+  keybindings_register_plugin(plugin, KB_PREVIEW_MENU_TOGGLE_POS, 0,
+    0, on_kb_shortcut,
+    "markdown_preview_menu_toggle_pos", _("Markdown Preview: Toggle position"));
   view_pos = markdown_config_get_view_pos(conf);
 
   g_scrolled_win = gtk_scrolled_window_new(NULL, NULL);
@@ -126,6 +195,16 @@ static gboolean md_plugin_init(GeanyPlugin *plugin, gpointer data)
   gtk_menu_shell_append(GTK_MENU_SHELL(geany_plugin->geany_data->main_widgets->tools_menu), g_export_html);
   g_signal_connect(g_export_html, "activate", G_CALLBACK(on_export_as_html_activate), viewer);
   gtk_widget_show(g_export_html);
+
+  g_refresh_menu = gtk_menu_item_new_with_label(_("Refresh Markdown Preview"));
+  gtk_menu_shell_append(GTK_MENU_SHELL(geany_plugin->geany_data->main_widgets->tools_menu), g_refresh_menu);
+  g_signal_connect(g_refresh_menu, "activate", G_CALLBACK(on_refresh_menu_activate), viewer);
+  gtk_widget_show(g_refresh_menu);
+
+  g_toggle_pos_menu = gtk_menu_item_new_with_label(_("Toggle Preview Position (Sidebar / Message Window)"));
+  gtk_menu_shell_append(GTK_MENU_SHELL(geany_plugin->geany_data->main_widgets->tools_menu), g_toggle_pos_menu);
+  g_signal_connect(g_toggle_pos_menu, "activate", G_CALLBACK(on_toggle_pos_menu_activate), viewer);
+  gtk_widget_show(g_toggle_pos_menu);
 
 #define MD_PSC(sig, cb) \
   plugin_signal_connect(geany_plugin, NULL, (sig), TRUE, G_CALLBACK(cb), viewer)
@@ -160,6 +239,14 @@ static void md_plugin_cleanup(GeanyPlugin *plugin, gpointer data)
   if (g_export_html != NULL) {
     gtk_widget_destroy(g_export_html);
     g_export_html = NULL;
+  }
+  if (g_refresh_menu != NULL) {
+    gtk_widget_destroy(g_refresh_menu);
+    g_refresh_menu = NULL;
+  }
+  if (g_toggle_pos_menu != NULL) {
+    gtk_widget_destroy(g_toggle_pos_menu);
+    g_toggle_pos_menu = NULL;
   }
   if (g_scrolled_win != NULL) {
     gtk_widget_destroy(g_scrolled_win);
@@ -241,6 +328,44 @@ static gboolean on_viewer_key_press(GtkWidget *widget, GdkEventKey *event, gpoin
   return markdown_viewer_key_press(MARKDOWN_VIEWER(widget), event);
 }
 
+/* Geany plugin keybinding callback (GeanyKeyCallback): invoked when user presses
+ * the bound combination anywhere, without relying on focus-based discrimination. */
+static gboolean on_kb_shortcut(guint keyid)
+{
+  MarkdownViewer *viewer = g_viewer;
+  if (!MARKDOWN_IS_VIEWER(viewer))
+    return FALSE;
+
+  switch (keyid) {
+    case KB_PREVIEW_COPY:
+      markdown_viewer_do_copy(viewer);
+      return TRUE;
+    case KB_PREVIEW_SELECT_ALL:
+      markdown_viewer_do_select_all(viewer);
+      return TRUE;
+    case KB_PREVIEW_ZOOM_IN:
+      markdown_viewer_do_zoom_in(viewer);
+      return TRUE;
+    case KB_PREVIEW_ZOOM_OUT:
+      markdown_viewer_do_zoom_out(viewer);
+      return TRUE;
+    case KB_PREVIEW_ZOOM_RESET:
+      markdown_viewer_do_zoom_reset(viewer);
+      return TRUE;
+    case KB_PREVIEW_SEARCH:
+      markdown_viewer_open_search(viewer);
+      return TRUE;
+    case KB_PREVIEW_MENU_REFRESH:
+      do_refresh_now(viewer);
+      return TRUE;
+    case KB_PREVIEW_MENU_TOGGLE_POS:
+      do_toggle_pos(viewer);
+      return TRUE;
+    default:
+      return FALSE;
+  }
+}
+
 #if GTK_CHECK_VERSION(3, 24, 0)
 static gboolean on_viewer_key_pressed_ctrl(GtkEventControllerKey *controller,
   guint keyval, guint keycode, GdkModifierType state, gpointer data)
@@ -309,6 +434,8 @@ scroll_sync_idle_cb(gpointer data)
   }
   if (conf != NULL)
     g_object_unref(conf);
+  /* Also sync auto theme if editor color scheme changed (throttled idle, only reloads on change). */
+  markdown_viewer_check_auto_theme(viewer);
   return G_SOURCE_REMOVE;
 }
 
@@ -342,6 +469,8 @@ static void on_document_signal(GObject *obj, GeanyDocument *doc, MarkdownViewer 
   (void) doc;
   update_markdown_viewer(viewer);
   schedule_scroll_sync(viewer);
+  /* auto theme follows the active editor document's colors on switch */
+  markdown_viewer_check_auto_theme(viewer);
 }
 
 /* Queue update of the markdown preview when a document's filetype is set */
@@ -412,6 +541,43 @@ static gchar *default_export_name(const gchar *src_path)
   g_free(base);
   g_free(html_name);
   return utf8_name;
+}
+
+static void do_refresh_now(MarkdownViewer *viewer)
+{
+  if (!MARKDOWN_IS_VIEWER(viewer))
+    return;
+  update_markdown_viewer(viewer);
+  markdown_viewer_update_now(viewer);
+}
+
+static void do_toggle_pos(MarkdownViewer *viewer)
+{
+  if (!MARKDOWN_IS_VIEWER(viewer))
+    return;
+  MarkdownConfig *conf = NULL;
+  g_object_get(viewer, "config", &conf, NULL);
+  if (!conf)
+    return;
+  MarkdownConfigViewPos cur = markdown_config_get_view_pos(conf);
+  MarkdownConfigViewPos next = (cur == MARKDOWN_CONFIG_VIEW_POS_MSGWIN)
+                               ? MARKDOWN_CONFIG_VIEW_POS_SIDEBAR
+                               : MARKDOWN_CONFIG_VIEW_POS_MSGWIN;
+  markdown_config_set_view_pos(conf, next); /* emits notify::view-pos, moves tab, updates keyfile */
+  markdown_config_save(conf);              /* persist immediately */
+  g_object_unref(conf);
+}
+
+static void on_refresh_menu_activate(GtkMenuItem *item, gpointer data)
+{
+  (void) item;
+  do_refresh_now(MARKDOWN_VIEWER(data));
+}
+
+static void on_toggle_pos_menu_activate(GtkMenuItem *item, gpointer data)
+{
+  (void) item;
+  do_toggle_pos(MARKDOWN_VIEWER(data));
 }
 
 static void on_export_as_html_activate(GtkMenuItem *item, MarkdownViewer *viewer)
@@ -496,7 +662,7 @@ void geany_load_module(GeanyPlugin *plugin)
   /* metadata */
   plugin->info->name = "Markdown";
   plugin->info->description = _("Real-time Markdown preview");
-  plugin->info->version = "0.4.2";
+  plugin->info->version = "0.4.3";
   plugin->info->author = "Matthew Brush <mbrush@codebrainz.ca>";
 
   /* entry points */

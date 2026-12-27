@@ -47,13 +47,14 @@
   "fg_color=#000\n" \
   "\n" \
   "[render]\n" \
-  "theme=light\n" \
+  "theme=auto\n" \
   "gfm=true\n" \
   "allow_html=false\n" \
   "scroll_sync=true\n" \
   "toc=true\n" \
   "toc_depth=2\n" \
-  "zoom=1.0\n"
+  "zoom=1.0\n" \
+  "custom_css=\n"
 
 enum
 {
@@ -73,6 +74,7 @@ enum
   PROP_TOC,
   PROP_TOC_DEPTH,
   PROP_ZOOM,
+  PROP_CUSTOM_CSS,
   PROP_LAST
 };
 
@@ -103,6 +105,7 @@ struct _MarkdownConfigPrivate
     GtkWidget *toc_check;
     GtkWidget *toc_depth_spin;
     GtkWidget *zoom_spin;
+    GtkWidget *custom_css_button;
   } widgets;
 };
 
@@ -236,8 +239,12 @@ markdown_config_set_property(GObject *obj, guint prop_id, const GValue *value, G
     case PROP_THEME:
     {
       const gchar *t = g_value_get_string(value);
-      g_key_file_set_string(conf->priv->kf, "render", "theme",
-        (t && strcmp(t, "dark") == 0) ? "dark" : "light");
+      const gchar *norm = "auto";
+      if (t && strcmp(t, "light") == 0)
+        norm = "light";
+      else if (t && strcmp(t, "dark") == 0)
+        norm = "dark";
+      g_key_file_set_string(conf->priv->kf, "render", "theme", norm);
       save_later = TRUE;
       break;
     }
@@ -264,6 +271,11 @@ markdown_config_set_property(GObject *obj, guint prop_id, const GValue *value, G
     case PROP_TOC_DEPTH:
       g_key_file_set_integer(conf->priv->kf, "render", "toc_depth",
         (gint) g_value_get_uint(value));
+      save_later = TRUE;
+      break;
+    case PROP_CUSTOM_CSS:
+      g_key_file_set_string(conf->priv->kf, "render", "custom_css",
+        g_value_get_string(value) ? g_value_get_string(value) : "");
       save_later = TRUE;
       break;
     case PROP_ZOOM:
@@ -398,10 +410,10 @@ markdown_config_get_property(GObject *obj, guint prop_id, GValue *value, GParamS
     }
     case PROP_THEME:
     {
-      gchar *t = markdown_config_get_str(conf, "theme", "light");
-      if (g_strcmp0(t, "dark") != 0) {
+      gchar *t = markdown_config_get_str(conf, "theme", "auto");
+      if (g_strcmp0(t, "dark") != 0 && g_strcmp0(t, "light") != 0 && g_strcmp0(t, "auto") != 0) {
         g_free(t);
-        t = g_strdup("light");
+        t = g_strdup("auto");
       }
       g_value_set_string(value, t);
       g_free(t);
@@ -427,6 +439,9 @@ markdown_config_get_property(GObject *obj, guint prop_id, GValue *value, GParamS
       g_value_set_uint(value, (guint) td);
       break;
     }
+    case PROP_CUSTOM_CSS:
+      g_value_set_string(value, markdown_config_get_str(conf, "custom_css", ""));
+      break;
     case PROP_ZOOM:
     {
       gdouble z = markdown_config_get_double(conf, "zoom", 1.0);
@@ -484,7 +499,7 @@ markdown_config_class_init(MarkdownConfigClass *klass)
     MARKDOWN_CONFIG_VIEW_POS_MAX-1, (guint) MARKDOWN_CONFIG_VIEW_POS_SIDEBAR,
     G_PARAM_READWRITE);
   md_props[PROP_THEME] = g_param_spec_string("theme", "Theme",
-    "Color theme of preview (light or dark)", "light", G_PARAM_READWRITE);
+    "Color theme of preview (light, dark or auto)", "auto", G_PARAM_READWRITE);
   md_props[PROP_GFM] = g_param_spec_boolean("gfm", "GFM",
     "Enable GitHub Flavored Markdown extensions", TRUE, G_PARAM_READWRITE);
   md_props[PROP_ALLOW_HTML] = g_param_spec_boolean("allow-html", "AllowHTML",
@@ -497,6 +512,8 @@ markdown_config_class_init(MarkdownConfigClass *klass)
     "Maximum heading level in table of contents (1-6)", 1, 6, 2, G_PARAM_READWRITE);
   md_props[PROP_ZOOM] = g_param_spec_double("zoom", "Zoom",
     "Preview zoom level (0.5 to 3.0)", 0.5, 3.0, 1.0, G_PARAM_READWRITE);
+  md_props[PROP_CUSTOM_CSS] = g_param_spec_string("custom-css", "CustomCSS",
+    "User CSS file layered over preview and export", "", G_PARAM_READWRITE);
 
   markdown_install_class_properties(g_object_class, PROP_LAST, md_props);
 }
@@ -622,6 +639,14 @@ get_font_info(const gchar *font_desc, gchar **font_name, guint *font_size)
 }
 
 static void
+on_custom_css_clear(GtkWidget *btn, gpointer data)
+{
+  (void) btn;
+  if (data != NULL)
+    gtk_file_chooser_unselect_all(GTK_FILE_CHOOSER(data));
+}
+
+static void
 on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
 {
   (void) dialog;
@@ -637,6 +662,7 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
     const gchar *theme_str;
     gboolean gfm_on, allow_html_on, scroll_sync_on, toc_on;
     gdouble zoom_val;
+    gchar *custom_css_path = NULL;
 
     view_pos = pos_sidebar ? MARKDOWN_CONFIG_VIEW_POS_SIDEBAR : MARKDOWN_CONFIG_VIEW_POS_MSGWIN;
 
@@ -664,7 +690,7 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
     tmpl_file = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(conf->priv->widgets.tmpl_file_button));
 
     theme_idx = gtk_combo_box_get_active(GTK_COMBO_BOX(conf->priv->widgets.theme_combo));
-    theme_str = (theme_idx == 1) ? "dark" : "light";
+    theme_str = (theme_idx == 1) ? "dark" : (theme_idx == 2 ? "auto" : "light");
     gfm_on = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(conf->priv->widgets.gfm_check));
     allow_html_on = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(conf->priv->widgets.allow_html_check));
     scroll_sync_on = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(conf->priv->widgets.scroll_sync_check));
@@ -673,6 +699,7 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
     if (toc_depth < 1 || toc_depth > 6)
       toc_depth = 2;
     zoom_val = gtk_spin_button_get_value(GTK_SPIN_BUTTON(conf->priv->widgets.zoom_spin));
+    custom_css_path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(conf->priv->widgets.custom_css_button));
     if (!(zoom_val >= 0.5 && zoom_val <= 3.0))
       zoom_val = 1.0;
 
@@ -692,6 +719,7 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
                  "toc", toc_on,
                  "toc-depth", (guint) toc_depth,
                  "zoom", zoom_val,
+                 "custom-css", custom_css_path ? custom_css_path : "",
                  NULL);
 
     /* Persist [render] and view changes to markdown.conf immediately. */
@@ -706,6 +734,7 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
     g_free(bg_color);
     g_free(fg_color);
     g_free(tmpl_file);
+    g_free(custom_css_path);
   }
 }
 
@@ -717,6 +746,7 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
   guint view_pos=0, fnt_sz=0, code_fnt_sz=0, toc_depth=2;
   gboolean gfm_on=TRUE, allow_html_on=FALSE, scroll_sync_on=TRUE, toc_on=TRUE;
   gdouble zoom_val=1.0;
+  gchar *custom_css_s=NULL;
 
   g_object_get(conf,
                "view-pos", &view_pos,
@@ -734,9 +764,10 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
                "toc", &toc_on,
                "toc-depth", &toc_depth,
                "zoom", &zoom_val,
+               "custom-css", &custom_css_s,
                NULL);
 
-  table = markdown_gtk_table_new(13, 2, FALSE);
+  table = markdown_gtk_table_new(14, 2, FALSE);
   markdown_gtk_table_set_col_spacing(MARKDOWN_GTK_TABLE(table), 6);
   markdown_gtk_table_set_row_spacing(MARKDOWN_GTK_TABLE(table), 6);
 
@@ -857,9 +888,11 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 6, 7, GTK_FILL, GTK_FILL);
 
     wid = gtk_combo_box_text_new();
-    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(wid), "light");
-    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(wid), "dark");
-    gtk_combo_box_set_active(GTK_COMBO_BOX(wid), g_strcmp0(theme_s, "dark") == 0 ? 1 : 0);
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(wid), _("Light"));
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(wid), _("Dark"));
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(wid), _("Follow editor"));
+    gtk_combo_box_set_active(GTK_COMBO_BOX(wid),
+      g_strcmp0(theme_s, "dark") == 0 ? 1 : (g_strcmp0(theme_s, "auto") == 0 ? 2 : 0));
     conf->priv->widgets.theme_combo = wid;
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 6, 7, GTK_FILL | GTK_EXPAND, GTK_FILL);
 
@@ -932,6 +965,27 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(wid), zoom_val);
     conf->priv->widgets.zoom_spin = wid;
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 12, 13, GTK_FILL | GTK_EXPAND, GTK_FILL);
+  }
+
+  { /* CUSTOM CSS -> [render] custom_css */
+    label = gtk_label_new(_("Custom CSS:"));
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 13, 14, GTK_FILL, GTK_FILL);
+
+    hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    wid = gtk_file_chooser_button_new(_("Select Custom CSS File"), GTK_FILE_CHOOSER_ACTION_OPEN);
+    conf->priv->widgets.custom_css_button = wid;
+    if (custom_css_s && custom_css_s[0]) {
+      gtk_file_chooser_set_filename(GTK_FILE_CHOOSER(wid), custom_css_s);
+    }
+    gtk_box_pack_start(GTK_BOX(hbox), wid, TRUE, TRUE, 0);
+    {
+      GtkWidget *clr = gtk_button_new_with_label(_("Clear"));
+      g_signal_connect(clr, "clicked", G_CALLBACK(on_custom_css_clear), wid);
+      gtk_box_pack_start(GTK_BOX(hbox), clr, FALSE, TRUE, 0);
+    }
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), hbox, 1, 2, 13, 14, GTK_FILL | GTK_EXPAND, GTK_FILL);
+    g_free(custom_css_s);
   }
 
   conf->priv->dlg_handle = g_signal_connect_object(dialog, "response",

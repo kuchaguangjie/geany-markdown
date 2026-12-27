@@ -1,4 +1,9 @@
-bin/
-build/
+/bin/
+/build/
+/locale/
 *.o
-*.so
+*.gcda
+*.gcno
+*.gcov
+__pycache__/
+*.tar.gz

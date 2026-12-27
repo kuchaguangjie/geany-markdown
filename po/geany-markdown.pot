@@ -6,9 +6,9 @@
 #, fuzzy
 msgid ""
 msgstr ""
-"Project-Id-Version: geany-markdown 0.4.2\n"
+"Project-Id-Version: geany-markdown 0.4.3\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 22:19+0800\n"
+"POT-Creation-Date: 2026-12-28 01:05+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,139 +17,219 @@ msgstr ""
 "Content-Type: text/plain; charset=CHARSET\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: plugin/plugin.c:43
+#: plugin/plugin.c:44
 msgid "Markdown Preview"
 msgstr ""
 
-#: plugin/plugin.c:125
+#: plugin/plugin.c:130
+msgid "Markdown Preview: Copy selection"
+msgstr ""
+
+#: plugin/plugin.c:133
+msgid "Markdown Preview: Select all"
+msgstr ""
+
+#: plugin/plugin.c:136
+msgid "Markdown Preview: Zoom in"
+msgstr ""
+
+#: plugin/plugin.c:139
+msgid "Markdown Preview: Zoom out"
+msgstr ""
+
+#: plugin/plugin.c:142
+msgid "Markdown Preview: Reset zoom to 1:1"
+msgstr ""
+
+#: plugin/plugin.c:145
+msgid "Markdown Preview: Search preview"
+msgstr ""
+
+#: plugin/plugin.c:149
+msgid "Markdown Preview: Refresh preview"
+msgstr ""
+
+#: plugin/plugin.c:152
+msgid "Markdown Preview: Toggle position"
+msgstr ""
+
+#: plugin/plugin.c:176
 msgid "Export Markdown as HTML..."
 msgstr ""
 
-#: plugin/plugin.c:222
+#: plugin/plugin.c:181
+msgid "Refresh Markdown Preview"
+msgstr ""
+
+#: plugin/plugin.c:186
+msgid "Toggle Preview Position (Sidebar / Message Window)"
+msgstr ""
+
+#: plugin/plugin.c:285
 msgid "The current document does not have a Markdown filetype."
 msgstr ""
 
-#: plugin/plugin.c:432
+#: plugin/plugin.c:574
 msgid "Save HTML File As"
 msgstr ""
 
-#: plugin/plugin.c:434
+#: plugin/plugin.c:576
 msgid "_Cancel"
 msgstr ""
 
-#: plugin/plugin.c:435
+#: plugin/plugin.c:577
 msgid "_Save"
 msgstr ""
 
-#: plugin/plugin.c:450
+#: plugin/plugin.c:592
 msgid "HTML Files"
 msgstr ""
 
-#: plugin/plugin.c:455
+#: plugin/plugin.c:597
 msgid "All Files"
 msgstr ""
 
-#: plugin/plugin.c:466
+#: plugin/plugin.c:608
 #, c-format
 msgid "Failed to export Markdown HTML to file '%s': %s"
 msgstr ""
 
-#: plugin/plugin.c:467
+#: plugin/plugin.c:609
 msgid "unknown error"
 msgstr ""
 
-#: plugin/plugin.c:498
+#: plugin/plugin.c:640
 msgid "Real-time Markdown preview"
 msgstr ""
 
-#: plugin/conf.c:746
+#: plugin/conf.c:777
 msgid "Position:"
 msgstr ""
 
-#: plugin/conf.c:752
+#: plugin/conf.c:783
 msgid "Sidebar"
 msgstr ""
 
-#: plugin/conf.c:760
+#: plugin/conf.c:791
 msgid "Message Window"
 msgstr ""
 
-#: plugin/conf.c:774
+#: plugin/conf.c:805
 msgid "Font:"
 msgstr ""
 
-#: plugin/conf.c:791
+#: plugin/conf.c:822
 msgid "Code Font:"
 msgstr ""
 
-#: plugin/conf.c:808
+#: plugin/conf.c:839
 msgid "BG Color:"
 msgstr ""
 
-#: plugin/conf.c:824
+#: plugin/conf.c:855
 msgid "FG Color:"
 msgstr ""
 
-#: plugin/conf.c:838
+#: plugin/conf.c:869
 msgid "Template:"
 msgstr ""
 
-#: plugin/conf.c:842
+#: plugin/conf.c:873
 msgid "Select Template File"
 msgstr ""
 
-#: plugin/conf.c:855
+#: plugin/conf.c:886
 msgid "Theme:"
 msgstr ""
 
-#: plugin/conf.c:870
-msgid "GFM:"
-msgstr ""
-
-#: plugin/conf.c:874
-msgid "Enable GFM (tables, tasks, strikethrough, footnotes)"
-msgstr ""
-
-#: plugin/conf.c:881
-msgid "Allow HTML:"
-msgstr ""
-
-#: plugin/conf.c:885
-msgid "Allow raw HTML passthrough"
+#: plugin/conf.c:891
+msgid "Light"
 msgstr ""
 
 #: plugin/conf.c:892
-msgid "Scroll Sync:"
+msgid "Dark"
 msgstr ""
 
-#: plugin/conf.c:896
-msgid "Sync preview scroll position with editor"
+#: plugin/conf.c:893
+msgid "Follow editor"
 msgstr ""
 
 #: plugin/conf.c:903
-msgid "Show TOC:"
+msgid "GFM:"
 msgstr ""
 
 #: plugin/conf.c:907
-msgid "Show TOC (table of contents)"
+msgid "Enable GFM (tables, tasks, strikethrough, footnotes)"
 msgstr ""
 
 #: plugin/conf.c:914
+msgid "Allow HTML:"
+msgstr ""
+
+#: plugin/conf.c:918
+msgid "Allow raw HTML passthrough"
+msgstr ""
+
+#: plugin/conf.c:925
+msgid "Scroll Sync:"
+msgstr ""
+
+#: plugin/conf.c:929
+msgid "Sync preview scroll position with editor"
+msgstr ""
+
+#: plugin/conf.c:936
+msgid "Show TOC:"
+msgstr ""
+
+#: plugin/conf.c:940
+msgid "Show TOC (table of contents)"
+msgstr ""
+
+#: plugin/conf.c:947
 msgid "TOC depth:"
 msgstr ""
 
-#: plugin/conf.c:926
+#: plugin/conf.c:959
 msgid "Zoom:"
 msgstr ""
 
-#: plugin/viewer.c:354
+#: plugin/conf.c:971
+msgid "Custom CSS:"
+msgstr ""
+
+#: plugin/conf.c:976
+msgid "Select Custom CSS File"
+msgstr ""
+
+#: plugin/conf.c:983
+msgid "Clear"
+msgstr ""
+
+#: plugin/viewer.c:391
 msgid "Copy"
 msgstr ""
 
-#: plugin/viewer.c:355
+#: plugin/viewer.c:392
+msgid "Copy as Plain Text"
+msgstr ""
+
+#: plugin/viewer.c:393
 msgid "Select All"
 msgstr ""
 
-#: plugin/viewer.c:356
-msgid "Copy as Plain Text"
+#: plugin/viewer.c:1285
+msgid "Search preview..."
+msgstr ""
+
+#: plugin/viewer.c:1287
+msgid "Previous"
+msgstr ""
+
+#: plugin/viewer.c:1288
+msgid "Next"
+msgstr ""
+
+#: plugin/viewer.c:1289
+msgid "Close"
 msgstr ""

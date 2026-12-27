@@ -55,6 +55,12 @@ char *md_render_document(const char *text, size_t len, const char *template_text
 const char *md_theme_css(int theme);
 const char *md_default_template(void);
 
+/* Render cache controls and counters (bounded LRU inside core; enabled by default).
+ * Repeated renders with identical input and options skip re-parsing. */
+unsigned long md_render_cache_hits(void);
+unsigned long md_render_cache_misses(void);
+void md_render_cache_clear(void);
+
 void md_render_free(char *s);
 
 #endif /* GEANY_MARKDOWN_RENDER_H */

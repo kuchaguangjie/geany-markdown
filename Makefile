@@ -3,6 +3,7 @@ PKG_CONFIG ?= pkg-config
 CFLAGS ?= -O2 -g -std=gnu99 -Wall -Wextra
 CPPFLAGS += -Icore -Ivendor/md4c -Iplugin
 
+VERSION ?= 0.4.3
 PREFIX ?= /usr/local
 DESTDIR ?=
 plugindir = $(DESTDIR)$(PREFIX)/lib/geany/plugins
@@ -23,7 +24,7 @@ LINT_PLUGIN = plugin/plugin.c plugin/viewer.c plugin/conf.c plugin/markdown-gtk-
 PO_FILES := $(wildcard po/*.po)
 MO_FILES := $(patsubst po/%.po,locale/%/LC_MESSAGES/geany-markdown.mo,$(PO_FILES))
 
-.PHONY: all test lint plugin install uninstall translations clean
+.PHONY: all test lint plugin install uninstall translations bench demo dist verify coverage clean
 
 all: $(BIN)
 
@@ -86,6 +87,21 @@ uninstall:
 	rm -f $(plugindir)/markdown.so
 	@echo "Removed $(plugindir)/markdown.so"
 	@echo "If desired, remove markdown.so from active_plugins in geany.conf and session.conf, then restart Geany."
+
+bench: $(BIN)
+	@bash tests/bench.sh
+
+demo: $(BIN)
+	@bash tests/demo.sh
+
+dist:
+	@bash tests/make-dist.sh $(VERSION)
+
+verify:
+	@bash tests/verify.sh
+
+coverage:
+	@bash tests/coverage-core.sh
 
 clean:
 	rm -rf bin build locale

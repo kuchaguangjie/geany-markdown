@@ -1,77 +1,82 @@
-# geany-markdown 中文说明（0.4.2）
+# geany-markdown 中文说明（0.4.3）
 
-本文档是本仓库唯一的中文文档；完整、权威的说明请参考英文版 [README.md](README.md)。插件界面文案默认为英文 `msgid`，通过 gettext 提供中文翻译。
+本文档是本仓库唯一的中文文档；完整、权威的说明请参考英文版 [README.md](README.md)，逐条验证记录见英文版 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
 
-## 构建与测试
+## 构建、测试与工程目标
 
-- `make`：编译命令行渲染器 `bin/md2html`（core 只用 libc）。
-- `make lint`：用 `gcc -fsyntax-only -Wall -Wextra -Wpedantic -Werror` 检查 `core/`、`cli/`；若系统有 `gtk+-3.0`/`webkit2gtk-4.1`/`geany` 的 pkg-config 开发包，也会同样严格检查 `plugin/`。
-- `make test`：先跑 `make lint`，再运行金样与参数测试（要求 `fail=0`）。
-- `make plugin`：需要 GTK3、WebKitGTK **4.1**、Geany 的开发包，生成 `build/markdown.so`。
-- `make translations`：用 `msgfmt` 把 `po/*.po` 编译到 `locale/<语言>/LC_MESSAGES/geany-markdown.mo`。
+- `make`：编译 `bin/md2html`（core 纯 libc）。
+- `make lint`：`gcc -std=gnu99 -fsyntax-only -Wall -Wextra -Wpedantic -Werror` 检查 core/cli（有 GTK/WebKit/Geany 开发包时连同 plugin 一起检查），零警告。
+- `make test`：先跑 lint，再跑全部金样、CLI、配置、打包、i18n 与 P1–P30 测试。
+- `make bench`：生成 ~1 MB / 2000 标题文档测试冷渲染耗时（要求 < 1.5 s）与缓存命中加速。
+- `make demo`：用空文档、大文档、2000 标题、表格对齐、任务列表、脚注、多语言代码块样例渲染到临时目录并打印摘要（保留输出目录供查看）。
+- `make dist`：打源码包 `geany-markdown-0.4.3.tar.gz`（排除 `bin/`、`build/`、`.git`）。
+- `make verify`：在两个独立临时目录从零完整验收两遍（构建 + lint + test + P19–P30 行为断言 + bench + demo + 源码包解包构建），断言两遍确定性摘要一致。
 
-## 安装与卸载
-
-推荐用 `install.sh`（自动做带时间戳的备份，并同时写 `geany.conf` 和 `session.conf` 的 `[plugins]` 段）：
+## 安装、卸载与排错
 
 ```bash
-# 用户目录安装（默认前缀 ~/.local）
+./install.sh --prefix ~/.local      # 用户目录安装（自动备份并同时写 geany.conf 和 session.conf）
+./install.sh --uninstall --prefix ~/.local
+make install PREFIX=~/.local        # 手动安装（需自己按打印提示改两个配置文件的 [plugins]）
+sudo make install PREFIX=/usr/local
+```
+
+加载成功标志：完全退出并重启 Geany（`pgrep geany` 无残留）后，插件管理器里 `Markdown` 已启用，侧边栏（或底部消息窗口）出现 `Markdown Preview` 标签。
+
+常见坑：`session.conf` 会在 Geany 退出时覆盖 `geany.conf` 的 `[plugins]`，所以改配置前**先完全退出 Geany**；插件做了 GType 常驻保护，替换 `.so` 后必须**重启整个 Geany 进程**，在插件管理器里重勾不会重新加载二进制。
+
+## 快捷键（全部改为可配置的 Ctrl+Shift，P19）
+
+预览快捷键注册为 **Geany 插件 keybindings**，在 `编辑 → 首选项 → Keybindings` 中能找到 `Markdown Preview: ...` 条目并可自行改键。不带 Shift 的旧预览绑定**已全部去掉**，编辑器的 `Ctrl+C`、`Ctrl+A`、`Ctrl+0`、`Ctrl+-`、`Ctrl+F` 完全不受影响。
+
+| 功能 | 默认快捷键 |
+|------|-----------|
+| 复制预览选中内容 | `Ctrl+Shift+C` |
+| 预览全选 | `Ctrl+Shift+A` |
+| 预览放大（0.1 步进） | `Ctrl+Shift++` / `Ctrl+Shift` + `+`/`=` |
+| 预览缩小（0.1 步进） | `Ctrl+Shift+-` |
+| 缩放复位 1:1 | `Ctrl+Shift+0` |
+| 打开预览搜索 | `Ctrl+Shift+F` |
+| 刷新预览（Tools 菜单项） | 默认未绑定（可在 Keybindings 自行设置） |
+| 切换预览位置 侧边栏/消息窗口（Tools 菜单项） | 默认未绑定（可在 Keybindings 自行设置） |
+
+桌面验证：预览拖选文字后按 `Ctrl+Shift+C`，终端运行 `xclip -o -selection clipboard` 能拿到选中的文本；再按 `Ctrl+Shift+A` 和 `Ctrl+Shift+C` 能拿到全文。
+
+预览搜索条（P22）：顶部条输入即时高亮，回车下一个，`Shift+回车` 上一个，`Esc` 关闭并清除高亮；无匹配时输入框变红并显示 `0 / 0`。搜索条按键不会传给编辑器。
+
+右键菜单顺序（P20）：`Copy`、`Copy as Plain Text`、`Select All`（前两个在无选区时置灰）。
+
+## 主题三态、自定义 CSS 与交互（P21、P23–P27）
+
+- 主题 `[render] theme` 支持 `light` / `dark` / `auto`（默认 **`auto`**），偏好设置下拉为 `Light` / `Dark` / `Follow editor`（浅色/深色/跟随编辑器）。`light`/`dark` 强制使用主题前景背景色，模板里的背景色不会盖掉主题（修复了 light 仍深色底的 bug）。`auto` 读取编辑器背景亮度，切换文档或改变编辑器配色时自动跟随。CLI 的 `--theme` 也支持 `auto`（CLI 无编辑器，映射为 light）。
+- 自定义 CSS：配置 `[render] custom_css`，偏好设置里 `Custom CSS` 文件选择器可选文件或点 `Clear` 清空。文件读不到时打印警告并继续渲染；预览和导出 HTML 都会带上这份 CSS（等价于 CLI `--css`），CLI `--css` 原有行为不变。
+- 代码块右上角都有 `Copy` 按钮（没有语言标签的代码块也有），复制的是纯代码文本，按钮在 `<pre>` 外不会被一起复制；语言标签随 light/dark 主题。
+- 任务列表勾选写回（P24）：预览里点击 GFM 复选框会把编辑器对应行 `- [ ]` 与 `- [x]` 互换，用 Scintilla 撤销组包裹（编辑器里 Ctrl+Z 一次撤销），预览立即刷新。文档已改找不到对应任务或非 Markdown 文档时安全忽略不崩。
+- 目录当前章节高亮（P25）：预览滚动时 `nav.toc` 中当前章节链接加 `.md-toc-active` 高亮；点击目录链接仍然页内平滑跳转不刷新整页。
+- 链接行为（P14）：`#anchor` 页内跳转，`http(s)://` 用系统默认浏览器打开（预览不变），相对文件链接忽略不跳走。
+- 缩放（P15）：范围 0.5–3.0、步进 0.1，`[render] zoom=1.0` 持久化，偏好设置有 `Zoom` 数值框。
+
+## TOC、GFM 与性能缓存（P11、P27、P28）
+
+- TOC 默认开启（`toc=true`），默认深度 2（`toc_depth=2`）；旧配置显式 `toc_depth=N` 仍按 N 生效。`toc=false` / `--no-toc` 时 `@@toc@@` 为空且正文 `[TOC]` 也不展开。
+- 表格对齐：`:--` / `:-:` / `--:` 输出 `align` 和 `style="text-align: left|center|right"`；无对齐列不加样式。
+- 脚注：引用处与尾注双向链接，重复引用有独立 `fnref` id；即使标题叫 `fn-1` 与尾注 id 冲突也会自动改名加后缀，保证所有 `id` 不重复。
+- 缓存（P28）：core 内置 8 槽 LRU 渲染缓存，同一内容同一选项重复渲染不重复解析（返回新拷贝保证调用方释放安全）；内容或选项变化必然重新渲染。`make bench` 实测 1 MB / 2000 标题冷渲染约 65–105 ms（远小于 1.5 s 上限）。
+
+## 切换插件界面语言（P17）
+
+```bash
+make translations
 ./install.sh --prefix ~/.local
 
-# 完全退出 Geany（确认 pgrep geany 无进程）后再启动 Geany
-```
-
-手动 Makefile 方式：
-
-```bash
-make install PREFIX=~/.local                 # 用户目录：~/.local/lib/geany/plugins/
-sudo make install PREFIX=/usr/local          # 系统目录：/usr/local/lib/geany/plugins/
-```
-
-手动方式需自己在 `geany.conf` **和** `session.conf` 的 `[plugins]` 段写上 `load_plugins=true`、`custom_plugin_path=...`、`active_plugins=`（已有其他插件用分号追加 `markdown.so`）。
-
-卸载：
-
-```bash
-./install.sh --uninstall --prefix ~/.local   # 删除 .so 并清理两个配置文件的 active_plugins
-make uninstall PREFIX=~/.local               # 只删除 .so
-```
-
-## 常见坑
-
-- **session.conf 覆盖**：Geany 退出时把内存里的 `[plugins]` 写进 `session.conf`，启动时 `session.conf` 覆盖 `geany.conf`。所以改配置/装插件前**先完全退出 Geany**（只关窗口不够），改完再重启。若开着 Geany 跑过脚本导致配置被覆盖，完全退出后重跑一次 `./install.sh --prefix <前缀>` 即可。
-- **换 `.so` 必须重启整个 Geany**：插件做了 GType 常驻保护，在插件管理器里取消勾选再勾选不会加载新二进制。
-- 加载成功标志：工具 → 插件管理器里 `Markdown` 已勾选，侧边栏（或底部消息窗口，取决于 Position）出现 `Markdown Preview` 标签。
-
-## 预览快捷键、链接与缩放
-
-- **复制/全选（P10）**：快捷键直接接在预览 `WebKitWebView` 本体上（同时挂 `key-press-event` 与 GTK>=3.24 的 `GtkEventControllerKey`），不再检查外层 `gtk_widget_is_focus()`。`Ctrl+C` 复制选中文本，`Ctrl+A` 全选；编辑器里的 Ctrl+C/Ctrl+A 不受影响。验证：拖选文字按 Ctrl+C 后执行 `xclip -o -selection clipboard` 能拿到文字。
-- **右键菜单**：`Copy`、`Select All`、`Copy as Plain Text`；无选区时复制项置灰。
-- **缩放（P15）**：`Ctrl+0` 复位 1.0，`Ctrl+=` / `Ctrl++` 放大 0.1，`Ctrl+-` 缩小 0.1（范围 0.5–3.0），写入 `[render] zoom` 持久化，偏好设置里也有 `Zoom` 数值框。
-- **链接（P14）**：点 `#anchor` 页内滚动跳转不刷新整页；点 `http(s)://` 用系统默认浏览器打开且预览不变；相对文件链接忽略不跳转。
-
-## 目录与代码块
-
-- TOC 默认开启（`toc=true`），**默认深度改为 2**（`toc_depth=2`，超过 2 级的标题仍生成 `id` 但不进目录）。旧配置显式写的 `toc_depth=N`（1–6）仍按 N 生效。CLI 对应 `--toc`、`--no-toc`（与 `--toc` 后写覆盖先写）、`--toc-depth N`（默认 2）。
-- 带语言标记的代码块会显示语言标签 `<div class="code-lang">...</div>`（配色随 light/dark 主题），无语言标记的代码块不显示标签。支持 `python/go/js/javascript/ts/typescript/rust/java/c/cpp/c++/html/css/json/yaml/sql/bash/sh/xml/diff/markdown` 等，仍只用 `.tok-kw`/`.tok-str`/`.tok-com` 三类 token，`--no-highlight` 关闭 token 着色。
-
-## 切换插件界面语言与新增语言（P17）
-
-插件使用 gettext，域名 `geany-markdown`，查找目录为编译时的 `<PREFIX>/share/locale`（可用环境变量 `GEANY_MARKDOWN_LOCALEDIR` 指定自定义目录）。找不到对应 `.mo` 时自动回退英文。
-
-```bash
-make translations                 # 生成 locale/zh_CN/LC_MESSAGES/geany-markdown.mo
-./install.sh --prefix ~/.local    # 安装 .mo 到 ~/.local/share/locale/...
-
-# 用中文界面启动 Geany
+# 中文界面
 LANGUAGE=zh_CN:zh LC_ALL=C.UTF-8 geany
-
-# 强制英文界面启动 Geany
+# 英文界面
 LANGUAGE=en_US:en LC_ALL=C.UTF-8 geany
 ```
 
-**新增语言**（例如法语）：复制 `po/geany-markdown.pot` 为 `po/fr.po`，头部设置 `"Language: fr\n"`，翻译所有 `msgstr`（保留 `%s` 占位符），运行 `make translations` 即会自动生成 `locale/fr/LC_MESSAGES/geany-markdown.mo`，再用上述 `LANGUAGE=fr LC_ALL=C.UTF-8` 启动即可。新增含 `_()` 的源文件时记得同步加入 `po/POTFILES.in`。
+找不到对应 `.mo` 时自动回退英文。新增语言：用 `po/geany-markdown.pot` 新建 `po/<lang>.po` 翻译后执行 `make translations`（会自动编译 `po/` 下所有 `.po`）。
 
 ## 许可与出处
 
-插件源自 geany-plugins 中 Matthew Brush 的 `markdown` 插件（GPL-2.0+），根目录 `LICENSE`（GPL-2.0）与源文件上游版权声明保留未动。`vendor/md4c/` 为 MIT 许可第三方源码，未做任何修改。
+插件源自 geany-plugins 中 Matthew Brush 的 `markdown` 插件（GPL-2.0+），根目录 `LICENSE` 与上游版权头保留未改；`vendor/md4c/` 为 MIT 许可且未修改。
