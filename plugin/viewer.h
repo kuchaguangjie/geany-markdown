@@ -62,6 +62,8 @@ gchar *markdown_viewer_get_html(MarkdownViewer *self);
 gchar *markdown_viewer_get_export_html(MarkdownViewer *self);
 void markdown_viewer_sync_scroll(MarkdownViewer *self, gdouble ratio);
 gboolean markdown_viewer_key_press(MarkdownViewer *self, GdkEventKey *event);
+gboolean markdown_viewer_handle_key(MarkdownViewer *self, guint keyval, guint state);
+void markdown_viewer_set_zoom_level(MarkdownViewer *self, gdouble level, gboolean persist);
 
 G_END_DECLS
 

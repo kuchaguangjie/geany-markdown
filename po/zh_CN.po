@@ -1,0 +1,114 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: geany-markdown 0.4.2\n"
+"Report-Msgid-Bugs-To: \n"
+"Last-Translator: geany-markdown maintainers <maintainers@example.org>\n"
+"PO-Revision-Date: 2026-12-27 22:00+0000\n"
+"Language-Team: Chinese (Simplified)\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Markdown Preview"
+msgstr "Markdown 预览"
+
+msgid "Export Markdown as HTML..."
+msgstr "导出 Markdown 为 HTML..."
+
+msgid "The current document does not have a Markdown filetype."
+msgstr "当前文档不是 Markdown 文件类型。"
+
+msgid "Save HTML File As"
+msgstr "另存为 HTML 文件"
+
+msgid "_Cancel"
+msgstr "取消(_C)"
+
+msgid "_Save"
+msgstr "保存(_S)"
+
+msgid "HTML Files"
+msgstr "HTML 文件"
+
+msgid "All Files"
+msgstr "所有文件"
+
+msgid "Failed to export Markdown HTML to file '%s': %s"
+msgstr "无法将 Markdown HTML 导出到文件 '%s'：%s"
+
+msgid "unknown error"
+msgstr "未知错误"
+
+msgid "Real-time Markdown preview"
+msgstr "实时 Markdown 预览"
+
+msgid "Position:"
+msgstr "位置："
+
+msgid "Sidebar"
+msgstr "侧边栏"
+
+msgid "Message Window"
+msgstr "消息窗口"
+
+msgid "Font:"
+msgstr "字体："
+
+msgid "Code Font:"
+msgstr "代码字体："
+
+msgid "BG Color:"
+msgstr "背景颜色："
+
+msgid "FG Color:"
+msgstr "前景颜色："
+
+msgid "Template:"
+msgstr "模板："
+
+msgid "Select Template File"
+msgstr "选择模板文件"
+
+msgid "Theme:"
+msgstr "主题："
+
+msgid "GFM:"
+msgstr "GFM："
+
+msgid "Enable GFM (tables, tasks, strikethrough, footnotes)"
+msgstr "启用 GFM（表格、任务列表、删除线、脚注）"
+
+msgid "Allow HTML:"
+msgstr "允许 HTML："
+
+msgid "Allow raw HTML passthrough"
+msgstr "允许原始 HTML 原样通过"
+
+msgid "Scroll Sync:"
+msgstr "滚动同步："
+
+msgid "Sync preview scroll position with editor"
+msgstr "使预览滚动位置与编辑器同步"
+
+msgid "Show TOC:"
+msgstr "显示目录："
+
+msgid "Show TOC (table of contents)"
+msgstr "显示目录（TOC）"
+
+msgid "TOC depth:"
+msgstr "目录深度："
+
+msgid "Zoom:"
+msgstr "缩放："
+
+msgid "Copy"
+msgstr "复制"
+
+msgid "Select All"
+msgstr "全选"
+
+msgid "Copy as Plain Text"
+msgstr "复制为纯文本"

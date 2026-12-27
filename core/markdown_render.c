@@ -1,5 +1,5 @@
 /*
- * markdown_render.c - 渲染核心：md4c -> HTML 片段 -> 锚点/TOC/清洗/着色 -> 套模板。
+ * markdown_render.c - rendering core: md4c -> HTML fragment -> anchors/TOC/sanitize/labels/highlight -> template.
  */
 #include "markdown_render.h"
 
@@ -13,7 +13,7 @@
 #include "md4c-html.h"
 
 /* ------------------------------------------------------------------------- */
-/* 动态字符串                                                                 */
+/* Dynamic string buffer                                                       */
 /* ------------------------------------------------------------------------- */
 
 typedef struct {
@@ -74,7 +74,7 @@ static char *buf_take(Buf *b)
 }
 
 /* ------------------------------------------------------------------------- */
-/* 主题与默认模板                                                              */
+/* Themes and default template                                                 */
 /* ------------------------------------------------------------------------- */
 
 static const char *LIGHT_CSS =
@@ -88,6 +88,12 @@ static const char *LIGHT_CSS =
     "nav.toc { border: 1px solid #d0d7de; padding: 8px 12px; margin: 8px 0; }\n"
     "nav.toc ul { margin: 0; padding-left: 18px; }\n"
     "input[type=checkbox] { margin-right: 4px; }\n"
+    ".code-block { margin: 10px 0; }\n"
+    ".code-lang { font-family: @@code_font_name@@; font-size: @@code_font_point_size@@pt;"
+    " color: #57606a; background: #e8ecf0; padding: 3px 10px; border-radius: 4px 4px 0 0;"
+    " border: 1px solid #d0d7de; border-bottom: none; text-transform: none; }\n"
+    ".code-block pre { margin-top: 0; margin-bottom: 0; border-top-left-radius: 0;"
+    " border-top-right-radius: 0; }\n"
     ".tok-kw { color: #cf222e; font-weight: bold; }\n"
     ".tok-str { color: #0a3069; }\n"
     ".tok-com { color: #6e7781; font-style: italic; }\n";
@@ -103,6 +109,12 @@ static const char *DARK_CSS =
     "nav.toc { border: 1px solid #30363d; padding: 8px 12px; margin: 8px 0; }\n"
     "nav.toc ul { margin: 0; padding-left: 18px; }\n"
     "a { color: #58a6ff; }\n"
+    ".code-block { margin: 10px 0; }\n"
+    ".code-lang { font-family: @@code_font_name@@; font-size: @@code_font_point_size@@pt;"
+    " color: #8b949e; background: #21262d; padding: 3px 10px; border-radius: 4px 4px 0 0;"
+    " border: 1px solid #30363d; border-bottom: none; text-transform: none; }\n"
+    ".code-block pre { margin-top: 0; margin-bottom: 0; border-top-left-radius: 0;"
+    " border-top-right-radius: 0; }\n"
     ".tok-kw { color: #ff7b72; font-weight: bold; }\n"
     ".tok-str { color: #a5d6ff; }\n"
     ".tok-com { color: #8b949e; font-style: italic; }\n";
@@ -134,7 +146,7 @@ const char *md_default_template(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* HTML 转义 / 反转义                                                          */
+/* HTML escaping / entity decoding                                             */
 /* ------------------------------------------------------------------------- */
 
 static void append_html_escaped(Buf *b, const char *s, size_t n)
@@ -150,7 +162,7 @@ static void append_html_escaped(Buf *b, const char *s, size_t n)
     }
 }
 
-/* 把一小段 HTML 实体解成原文（用于取标题文本 / 代码块着色） */
+/* Decode a small HTML entity into one byte (used for heading text and code highlighting) */
 static size_t decode_entity(const char *s, size_t n, char *out, size_t out_cap)
 {
     struct { const char *ent; char ch; } map[] = {
@@ -171,7 +183,7 @@ static size_t decode_entity(const char *s, size_t n, char *out, size_t out_cap)
 }
 
 /* ------------------------------------------------------------------------- */
-/* 标题锚点与 TOC                                                              */
+/* Heading anchors and TOC                                                     */
 /* ------------------------------------------------------------------------- */
 
 typedef struct {
@@ -251,7 +263,7 @@ static int toc_push(TocList *t, int level, const char *slug, const char *text)
     return 0;
 }
 
-/* 解码一个 UTF-8 码点；非法字节返回 0xFFFD 并前进 1 字节。 */
+/* Decode one UTF-8 codepoint; invalid bytes yield U+FFFD and advance by 1 byte. */
 static uint32_t utf8_decode(const char *s, size_t n, size_t *adv)
 {
     unsigned char c0 = (unsigned char)s[0];
@@ -312,8 +324,8 @@ static void utf8_append_cp(Buf *b, uint32_t cp)
     }
 }
 
-/* 判断 Unicode 码点是否为字母或数字（不依赖 locale）。用于区分“纯标点/纯 emoji”
- * 与包含文字的标题，避免把 CJK 标点、全角标点、Emoji、符号当成文字。 */
+/* Return non-zero when a Unicode codepoint is a letter or digit (locale-independent).
+ * Used to tell pure punctuation / pure emoji headings apart from text-bearing headings. */
 static int unicode_is_alnum(uint32_t cp)
 {
     static const struct { uint32_t lo, hi; } ranges[] = {
@@ -478,7 +490,7 @@ static int unicode_is_alnum(uint32_t cp)
     return 0;
 }
 
-/* 读取 &...; 实体为码点并返回消耗的字节数；不支持实体时返回 -1。 */
+/* Read an &...; entity into a codepoint and return bytes consumed, or -1 if unsupported. */
 static long read_entity_cp(const char *s, size_t n, uint32_t *cp_out)
 {
     if (n < 3 || s[0] != '&')
@@ -526,16 +538,16 @@ static long read_entity_cp(const char *s, size_t n, uint32_t *cp_out)
     return -1;
 }
 
-/* 由标题内部 HTML 生成 slug：保留 ASCII 字母数字与 UTF-8 非 ASCII 字节；
- * 空白/连字符/下划线 -> '-'；其他 ASCII 标点丢弃；英文转小写。
- * 若标题不含任何字母/数字（纯标点、纯 emoji 或空标题），回退为 "section"。 */
+/* Build slug from heading inner HTML: keep ASCII alphanumerics (lowercased) and non-ASCII
+ * characters; map whitespace/hyphen/underscore to '-'; drop other ASCII punctuation.
+ * Fall back to "section" when the heading has no letter/digit (pure punctuation/emoji/empty). */
 static void make_slug(const char *inner, size_t n, Buf *out)
 {
     int prev_dash = 1;
     int has_word = 0;
     for (size_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)inner[i];
-        if (c == '<') { /* 跳过内联标签 */
+        if (c == '<') { /* skip inline tags */
             while (i < n && inner[i] != '>')
                 i++;
             continue;
@@ -581,7 +593,7 @@ static void make_slug(const char *inner, size_t n, Buf *out)
                 prev_dash = 1;
             }
         }
-        /* 其他标点忽略 */
+        /* ignore other punctuation */
     }
     while (out->len > 0 && out->data[out->len - 1] == '-') {
         out->data[--out->len] = '\0';
@@ -594,7 +606,7 @@ static void make_slug(const char *inner, size_t n, Buf *out)
     }
 }
 
-/* 取标题内部 HTML 的纯文本（去标签，实体保留原样）用于 TOC 标签 */
+/* Extract plain text of heading inner HTML (tags removed, entities kept) for TOC labels */
 static char *strip_tags(const char *s, size_t n)
 {
     Buf b = {0};
@@ -609,7 +621,7 @@ static char *strip_tags(const char *s, size_t n)
     return buf_take(&b);
 }
 
-/* 找到标签 '>' 的结束位置（跳过引号内的 '>'），找不到返回 NULL */
+/* Find closing '>' of a tag, skipping quoted '>' characters; returns (size_t)-1 if absent */
 static size_t find_tag_end(const char *s, size_t from, size_t len)
 {
     char quote = 0;
@@ -627,7 +639,7 @@ static size_t find_tag_end(const char *s, size_t from, size_t len)
     return (size_t)-1;
 }
 
-/* 在标签内部 [from, end) 提取 name 属性值（malloc），没有该属性返回 NULL。 */
+/* Extract attribute `name` value within tag range [from, end) (malloc); NULL if absent. */
 static char *extract_tag_attr(const char *s, size_t from, size_t end, const char *name)
 {
     size_t nlen = strlen(name);
@@ -675,7 +687,7 @@ static char *extract_tag_attr(const char *s, size_t from, size_t end, const char
     return NULL;
 }
 
-/* 第一遍：给 h1..h6 插 id（已有 id 属性保持原样不重复添加），收集 TOC 条目 */
+/* First pass: insert id on h1..h6 (keep existing id attributes unchanged) and collect TOC entries */
 static char *add_heading_ids(const char *html, size_t len, TocList *toc)
 {
     Buf out = {0};
@@ -704,7 +716,7 @@ static char *add_heading_ids(const char *html, size_t len, TocList *toc)
                     char *exist_id = extract_tag_attr(html, i + 3, open_end, "id");
                     char *text = strip_tags(html + inner_start, inner_len);
                     if (exist_id) {
-                        /* 已有 id：原样输出开始标签，不重复插入 id */
+                        /* Existing id: emit opening tag unchanged without adding another id */
                         buf_appendn(&out, html + i, open_end + 1 - i);
                         if (exist_id[0] != '\0') {
                             strlist_push(&used_ids, exist_id);
@@ -763,7 +775,7 @@ static char *build_toc_html(TocList *toc, int toc_depth)
 {
     Buf b = {0};
     if (toc_depth < 1 || toc_depth > 6)
-        toc_depth = 3;
+        toc_depth = 2;
     int cur = 1;
     size_t emitted = 0;
     buf_appends(&b, "<nav class=\"toc\">\n<ul>\n");
@@ -781,7 +793,7 @@ static char *build_toc_html(TocList *toc, int toc_depth)
                 buf_appends(&b, "</li>\n</ul>\n");
                 cur--;
             }
-            /* 关闭同级上一项 */
+            /* close previous sibling item */
             buf_appends(&b, "</li>\n");
         } else if (emitted > 0) {
             buf_appends(&b, "</li>\n");
@@ -805,7 +817,7 @@ static char *build_toc_html(TocList *toc, int toc_depth)
     return buf_take(&b);
 }
 
-/* 把 `<p>[TOC]</p>` 替换成 toc html */
+/* Replace standalone `<p>[TOC]</p>` with TOC html */
 static char *replace_toc_placeholder(const char *html, const char *toc_html)
 {
     if (!toc_html)
@@ -834,7 +846,7 @@ static char *replace_toc_placeholder(const char *html, const char *toc_html)
     return buf_take(&out);
 }
 
-/* 不安全的 javascript: 链接 */
+/* Neutralize unsafe javascript: links */
 static int ci_prefix(const char *p, const char *lit)
 {
     for (; *lit; lit++, p++) {
@@ -869,18 +881,18 @@ static char *sanitize_javascript(const char *html)
 }
 
 /* ------------------------------------------------------------------------- */
-/* 代码块轻量着色                                                              */
+/* Lightweight code highlighting and language labels                           */
 /* ------------------------------------------------------------------------- */
 
-#define HL_KW_ICASE    0x1u  /* 关键字忽略大小写（SQL 等） */
-#define HL_BACKTICK    0x2u  /* 反引号内代码段作字符串着色（markdown 等） */
-#define HL_DIFF_LINES  0x4u  /* 按行首 +/- / @@ 着色整行（diff/patch） */
+#define HL_KW_ICASE    0x1u  /* Case-insensitive keywords (SQL, etc.) */
+#define HL_BACKTICK    0x2u  /* Backtick code spans highlighted as strings (markdown, etc.) */
+#define HL_DIFF_LINES  0x4u  /* Color whole lines by leading +/- / @@ (diff/patch) */
 
 typedef struct {
     const char *lang;
     const char *const *keywords;
-    const char *line_comment;   /* NULL 表示没有 */
-    const char *block_start;    /* NULL 表示没有块注释 */
+    const char *line_comment;   /* NULL if none */
+    const char *block_start;    /* NULL if no block comment */
     const char *block_end;
     unsigned flags;
 } LangDef;
@@ -930,6 +942,39 @@ static const char *const KW_YAML[] = {"true","false","null","yes","no","on","off
 static const char *const KW_XML[] = {"xml","version","encoding","standalone","xmlns",NULL};
 static const char *const KW_DIFF[] = {"diff","index",NULL};
 static const char *const KW_MARKDOWN[] = {"TODO","FIXME","NOTE",NULL};
+static const char *const KW_CPP[] = {"auto","bool","break","case","catch","char","class","const",
+    "constexpr","continue","default","delete","do","double","else","enum","explicit","extern",
+    "false","float","for","friend","goto","if","inline","int","long","mutable","namespace",
+    "new","noexcept","nullptr","operator","override","private","protected","public","register",
+    "return","short","signed","sizeof","static","struct","switch","template","this","throw",
+    "true","try","typedef","typename","union","unsigned","using","virtual","void","volatile",
+    "while",NULL};
+static const char *const KW_TS[] = {"abstract","any","as","async","await","boolean","break",
+    "case","catch","class","const","continue","declare","default","delete","do","else","enum",
+    "export","extends","false","finally","for","from","function","if","implements","import",
+    "in","instanceof","interface","is","keyof","let","namespace","never","new","null","number",
+    "of","private","protected","public","readonly","return","static","string","super","switch",
+    "symbol","this","throw","true","try","type","typeof","undefined","unknown","var","void",
+    "while","yield",NULL};
+static const char *const KW_HTML[] = {"html","head","body","title","meta","link","style","script",
+    "div","span","section","article","header","footer","main","nav","p","a","img","ul","ol",
+    "li","table","thead","tbody","tr","td","th","h1","h2","h3","h4","h5","h6","br","hr","form",
+    "input","button","label","select","option","pre","code","class","id","href","src","type","rel",NULL};
+static const char *const KW_RUBY[] = {"def","end","class","module","if","elsif","else","unless",
+    "then","do","while","until","for","in","return","yield","begin","rescue","ensure","raise",
+    "require","true","false","nil","self","new","attr_accessor","super",NULL};
+static const char *const KW_KOTLIN[] = {"fun","val","var","class","object","interface","if",
+    "else","when","for","while","do","return","break","continue","import","package","public",
+    "private","internal","protected","override","open","data","sealed","companion","init",
+    "is","in","as","true","false","null","this","super","try","catch","finally","throw",NULL};
+static const char *const KW_SWIFT[] = {"func","let","var","class","struct","protocol","enum",
+    "if","else","switch","case","for","in","while","repeat","return","break","continue","import",
+    "public","private","internal","open","override","init","self","super","is","as","try",
+    "catch","throw","throws","guard","defer","extension","true","false","nil","default",NULL};
+static const char *const KW_PHP[] = {"function","class","public","private","protected","static",
+    "return","if","else","elseif","endif","foreach","endforeach","for","while","do","echo",
+    "require","include","namespace","use","new","try","catch","finally","throw","true","false",
+    "null","this","self","extends","implements",NULL};
 
 static const LangDef LANGS[] = {
     {"c", KW_C, "//", "/*", "*/", 0},
@@ -943,7 +988,7 @@ static const LangDef LANGS[] = {
     {"bash", KW_BASH, "#", NULL, NULL, 0},
     {"sh", KW_BASH, "#", NULL, NULL, 0},
     {"shell", KW_BASH, "#", NULL, NULL, 0},
-    /* 扩展语言：rust / java / css / sql / yaml / xml / diff / markdown */
+    /* P5 additional languages: rust / java / css / sql / yaml / xml / diff / markdown */
     {"rust", KW_RUST, "//", "/*", "*/", 0},
     {"rs", KW_RUST, "//", "/*", "*/", 0},
     {"java", KW_JAVA, "//", "/*", "*/", 0},
@@ -956,6 +1001,20 @@ static const LangDef LANGS[] = {
     {"patch", KW_DIFF, NULL, NULL, NULL, HL_DIFF_LINES},
     {"markdown", KW_MARKDOWN, NULL, "<!--", "-->", HL_BACKTICK},
     {"md", KW_MARKDOWN, NULL, "<!--", "-->", HL_BACKTICK},
+    /* P18 additional languages */
+    {"ts", KW_TS, "//", "/*", "*/", 0},
+    {"typescript", KW_TS, "//", "/*", "*/", 0},
+    {"cpp", KW_CPP, "//", "/*", "*/", 0},
+    {"c++", KW_CPP, "//", "/*", "*/", 0},
+    {"cc", KW_CPP, "//", "/*", "*/", 0},
+    {"cxx", KW_CPP, "//", "/*", "*/", 0},
+    {"html", KW_HTML, NULL, "<!--", "-->", 0},
+    {"htm", KW_HTML, NULL, "<!--", "-->", 0},
+    {"ruby", KW_RUBY, "#", "=begin", "=end", 0},
+    {"rb", KW_RUBY, "#", "=begin", "=end", 0},
+    {"kotlin", KW_KOTLIN, "//", "/*", "*/", 0},
+    {"swift", KW_SWIFT, "//", "/*", "*/", 0},
+    {"php", KW_PHP, "//", "/*", "*/", 0},
 };
 
 static const LangDef *find_lang(const char *lang, size_t n)
@@ -987,7 +1046,7 @@ static void emit_span(Buf *out, const char *cls, const char *s, size_t n)
     buf_appends(out, "</span>");
 }
 
-/* 对已解码的代码文本做着色（输出已转义 + span 包裹，只用 tok-kw / tok-str / tok-com） */
+/* Highlight decoded plain code text (HTML-escaped output, only tok-kw/tok-str/tok-com spans) */
 static void highlight_code(Buf *out, const char *code, size_t n, const LangDef *ld)
 {
     size_t i = 0;
@@ -995,7 +1054,7 @@ static void highlight_code(Buf *out, const char *code, size_t n, const LangDef *
     size_t bs_len = ld->block_start ? strlen(ld->block_start) : 0;
     size_t be_len = ld->block_end ? strlen(ld->block_end) : 0;
     while (i < n) {
-        /* diff 类按行首标记整行着色 */
+        /* Diff languages: color whole lines based on leading marker */
         if (ld->flags & HL_DIFF_LINES) {
             int bol = (i == 0 || code[i - 1] == '\n');
             if (bol && code[i] != '\n') {
@@ -1018,7 +1077,7 @@ static void highlight_code(Buf *out, const char *code, size_t n, const LangDef *
                 }
             }
         }
-        /* 行注释 */
+        /* Line comment */
         if (lc_len > 0 && n - i >= lc_len && memcmp(code + i, ld->line_comment, lc_len) == 0) {
             size_t j = i;
             while (j < n && code[j] != '\n')
@@ -1027,7 +1086,7 @@ static void highlight_code(Buf *out, const char *code, size_t n, const LangDef *
             i = j;
             continue;
         }
-        /* 块注释 */
+        /* Block comment */
         if (bs_len > 0 && be_len > 0 && n - i >= bs_len &&
             memcmp(code + i, ld->block_start, bs_len) == 0) {
             size_t j = i + bs_len;
@@ -1042,7 +1101,7 @@ static void highlight_code(Buf *out, const char *code, size_t n, const LangDef *
             i = j;
             continue;
         }
-        /* 字符串 */
+        /* Quoted string */
         if (code[i] == '"' || code[i] == '\'') {
             char q = code[i];
             size_t j = i + 1;
@@ -1063,7 +1122,7 @@ static void highlight_code(Buf *out, const char *code, size_t n, const LangDef *
             i = j;
             continue;
         }
-        /* 反引号行内代码（markdown 等） */
+        /* Backtick inline code (markdown, etc.) */
         if ((ld->flags & HL_BACKTICK) && code[i] == '`') {
             size_t j = i + 1;
             while (j < n && code[j] != '`')
@@ -1074,7 +1133,7 @@ static void highlight_code(Buf *out, const char *code, size_t n, const LangDef *
             i = j;
             continue;
         }
-        /* 标识符 / 关键字 */
+        /* Identifier / keyword */
         if (isalpha((unsigned char)code[i]) || code[i] == '_') {
             size_t j = i + 1;
             while (j < n && (isalnum((unsigned char)code[j]) || code[j] == '_'))
@@ -1096,40 +1155,65 @@ static void highlight_code(Buf *out, const char *code, size_t n, const LangDef *
     }
 }
 
-/* 处理 `<pre><code class="language-xxx">...</code></pre>` */
-static char *highlight_blocks(const char *html)
+/* Process `<pre><code ...>...</code></pre>` blocks:
+ * - Labeled fences (`class="language-xxx"`): wrap in <div class="code-block"> with a
+ *   <div class="code-lang">xxx</div> label above the untouched <pre><code ...> opening tag.
+ * - Unlabeled blocks: emit unchanged with no label. */
+static char *render_code_blocks(const char *html, int do_highlight)
 {
     const char *marker = "<pre><code class=\"language-";
+    size_t marker_len = strlen(marker);
     Buf out = {0};
     const char *p = html;
     while (*p) {
-        const char *hit = strstr(p, marker);
+        const char *hit = strstr(p, "<pre><code");
         if (!hit) {
             buf_appends(&out, p);
             break;
         }
         buf_appendn(&out, p, (size_t)(hit - p));
-        const char *lang_start = hit + strlen(marker);
-        const char *lang_end = strchr(lang_start, '"');
-        const char *close_code = strstr(lang_start, "</code></pre>");
-        if (!lang_end || !close_code) {
+        const char *open_end = strchr(hit + 10, '>'); /* skip past "<pre><code" to the <code> tag's '>' */
+        const char *close_code = strstr(hit, "</code></pre>");
+        if (!open_end || !close_code || close_code < open_end) {
             buf_appends(&out, hit);
-            p = hit + strlen(marker);
+            break;
+        }
+        const char *close_end = close_code + strlen("</code></pre>");
+
+        if (strncmp(hit, marker, marker_len) != 0) {
+            /* Unlabeled block: copy through unchanged (no language label) */
+            buf_appendn(&out, hit, (size_t)(close_end - hit));
+            p = close_end;
             continue;
         }
+
+        const char *lang_start = hit + marker_len;
+        const char *lang_end = strchr(lang_start, '"');
+        if (!lang_end || lang_end >= open_end) {
+            buf_appendn(&out, hit, (size_t)(close_end - hit));
+            p = close_end;
+            continue;
+        }
+
         size_t lang_len = (size_t)(lang_end - lang_start);
-        const LangDef *ld = find_lang(lang_start, lang_len);
-        buf_appendn(&out, hit, (size_t)(lang_end + 1 - hit)); /* 到 " 结束 */
-        const char *content = lang_end + 1;
-        if (content < close_code && *content == '>')
-            content++;
-        if (content > close_code)
-            content = close_code;
-        buf_appendc(&out, '>');
+        if (lang_len == 0) {
+            buf_appendn(&out, hit, (size_t)(close_end - hit));
+            p = close_end;
+            continue;
+        }
+
+        /* Emit wrapper + label, then the exact original <pre><code class="language-..."> tag */
+        buf_appends(&out, "<div class=\"code-block\"><div class=\"code-lang\">");
+        buf_appendn(&out, lang_start, lang_len);
+        buf_appends(&out, "</div>");
+        buf_appendn(&out, hit, (size_t)(open_end + 1 - hit));
+
+        const char *content = open_end + 1;
+        const LangDef *ld = do_highlight ? find_lang(lang_start, lang_len) : NULL;
         if (!ld) {
             buf_appendn(&out, content, (size_t)(close_code - content));
         } else {
-            /* 解码实体 -> 明文 -> 着色 */
+            /* Decode HTML entities -> plain text -> token coloring */
             size_t raw_len = (size_t)(close_code - content);
             char *plain = malloc(raw_len + 1);
             size_t pl = 0;
@@ -1147,8 +1231,8 @@ static char *highlight_blocks(const char *html)
                 buf_appendn(&out, content, raw_len);
             }
         }
-        buf_appends(&out, "</code></pre>");
-        p = close_code + strlen("</code></pre>");
+        buf_appends(&out, "</code></pre></div>");
+        p = close_end;
     }
     return buf_take(&out);
 }
@@ -1160,8 +1244,8 @@ static char *highlight_blocks(const char *html)
 typedef struct {
     const char *body;
     size_t body_len;
-    char *title;    /* malloc，原文未转义；无则 NULL */
-    int toc;        /* -1 未设置，0 false，1 true */
+    char *title;    /* malloc-allocated, unescaped original text; NULL if absent */
+    int toc;        /* -1 unset, 0 false, 1 true */
 } FrontMatter;
 
 static int ci_equal_n(const char *s, size_t n, const char *lit)
@@ -1170,7 +1254,7 @@ static int ci_equal_n(const char *s, size_t n, const char *lit)
     return n == ll && strncasecmp(s, lit, ll) == 0;
 }
 
-/* 去掉一行首尾的空白/CR，输出起止指针 */
+/* Trim leading/trailing spaces, tabs and CR from a line span */
 static void trim_span(const char *s, size_t n, const char **out_s, size_t *out_n)
 {
     while (n > 0 && (s[0] == ' ' || s[0] == '\t' || s[0] == '\r'))
@@ -1189,7 +1273,7 @@ static int is_delim_line(const char *s, size_t n, const char *delim)
     return tn == 3 && memcmp(ts, delim, 3) == 0;
 }
 
-/* 去掉匹配的外层单/双引号（返回 malloc 字符串） */
+/* Strip matching surrounding single/double quotes (returns malloc string) */
 static char *unquote_value(const char *s, size_t n)
 {
     const char *ts;
@@ -1208,8 +1292,8 @@ static char *unquote_value(const char *s, size_t n)
     return out;
 }
 
-/* 解析文档开头的 YAML front matter（首行独立 --- 且后续有结束行 --- 或 ...）。
- * 不满足条件时 body 保持原文、title 为 NULL、toc 为 -1。 */
+/* Parse leading YAML front matter (first line standalone --- and a closing --- or ... line).
+ * When absent or unclosed, body stays unchanged, title is NULL, and toc is -1. */
 static void parse_front_matter(const char *text, size_t len, FrontMatter *fm)
 {
     memset(fm, 0, sizeof(*fm));
@@ -1222,7 +1306,7 @@ static void parse_front_matter(const char *text, size_t len, FrontMatter *fm)
         (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
         pos = 3;
 
-    /* 首行必须是独立 ---（允许行尾空格），且后面还有内容 */
+    /* First line must be standalone --- (trailing spaces ok) followed by more lines */
     size_t line_end = pos;
     while (line_end < len && text[line_end] != '\n')
         line_end++;
@@ -1248,7 +1332,7 @@ static void parse_front_matter(const char *text, size_t len, FrontMatter *fm)
                       is_delim_line(text + p, content_len, "...");
         if (closing) {
             size_t after = e < len ? e + 1 : e;
-            /* 解析 inner_start .. p 之间的 key: value */
+            /* Parse simple `key: value` lines between inner_start and p */
             size_t q = inner_start;
             while (q < p) {
                 size_t qe = q;
@@ -1309,7 +1393,7 @@ static void parse_front_matter(const char *text, size_t len, FrontMatter *fm)
             break;
         p = e + 1;
     }
-    /* 没有结束行：不当成 front matter */
+    /* No closing delimiter line found: not front matter */
     free(fm->title);
     fm->title = NULL;
     fm->toc = -1;
@@ -1334,7 +1418,7 @@ static int effective_toc_depth(unsigned opts)
 {
     int td = (int)((opts & MD_TOC_DEPTH_MASK) >> MD_TOC_DEPTH_SHIFT);
     if (td < 1 || td > 6)
-        td = 3;
+        td = 2;
     return td;
 }
 
@@ -1348,7 +1432,7 @@ static void toc_list_free(TocList *toc)
 }
 
 /* ------------------------------------------------------------------------- */
-/* md4c 调用与渲染主流程                                                       */
+/* md4c invocation and main rendering pipeline                                 */
 /* ------------------------------------------------------------------------- */
 
 static void md4c_output(const MD_CHAR *text, MD_SIZE size, void *userdata)
@@ -1356,7 +1440,7 @@ static void md4c_output(const MD_CHAR *text, MD_SIZE size, void *userdata)
     buf_appendn((Buf *)userdata, text, (size_t)size);
 }
 
-/* 渲染已经去掉 front matter 的正文（不重复解析 front matter） */
+/* Render body with front matter already stripped (never parse front matter twice) */
 static char *render_html_internal(const char *text, size_t len, unsigned opts, char **toc_out)
 {
     static const char empty[] = "";
@@ -1411,11 +1495,9 @@ static char *render_html_internal(const char *text, size_t len, unsigned opts, c
     free(html);
     html = step;
 
-    if (opts & MD_OPT_HIGHLIGHT) {
-        step = highlight_blocks(html);
-        free(html);
-        html = step;
-    }
+    step = render_code_blocks(html, (opts & MD_OPT_HIGHLIGHT) != 0);
+    free(html);
+    html = step;
 
     if (toc_out)
         *toc_out = toc_html;
@@ -1446,7 +1528,7 @@ char *md_render_html(const char *text, size_t len)
 }
 
 /* ------------------------------------------------------------------------- */
-/* 模板替换                                                                   */
+/* Template substitution                                                       */
 /* ------------------------------------------------------------------------- */
 
 static int replace_all(Buf *out, const char *src, const char *key, const char *value)

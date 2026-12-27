@@ -1,0 +1,155 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the geany-markdown package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: geany-markdown 0.4.2\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-27 22:19+0800\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=CHARSET\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: plugin/plugin.c:43
+msgid "Markdown Preview"
+msgstr ""
+
+#: plugin/plugin.c:125
+msgid "Export Markdown as HTML..."
+msgstr ""
+
+#: plugin/plugin.c:222
+msgid "The current document does not have a Markdown filetype."
+msgstr ""
+
+#: plugin/plugin.c:432
+msgid "Save HTML File As"
+msgstr ""
+
+#: plugin/plugin.c:434
+msgid "_Cancel"
+msgstr ""
+
+#: plugin/plugin.c:435
+msgid "_Save"
+msgstr ""
+
+#: plugin/plugin.c:450
+msgid "HTML Files"
+msgstr ""
+
+#: plugin/plugin.c:455
+msgid "All Files"
+msgstr ""
+
+#: plugin/plugin.c:466
+#, c-format
+msgid "Failed to export Markdown HTML to file '%s': %s"
+msgstr ""
+
+#: plugin/plugin.c:467
+msgid "unknown error"
+msgstr ""
+
+#: plugin/plugin.c:498
+msgid "Real-time Markdown preview"
+msgstr ""
+
+#: plugin/conf.c:746
+msgid "Position:"
+msgstr ""
+
+#: plugin/conf.c:752
+msgid "Sidebar"
+msgstr ""
+
+#: plugin/conf.c:760
+msgid "Message Window"
+msgstr ""
+
+#: plugin/conf.c:774
+msgid "Font:"
+msgstr ""
+
+#: plugin/conf.c:791
+msgid "Code Font:"
+msgstr ""
+
+#: plugin/conf.c:808
+msgid "BG Color:"
+msgstr ""
+
+#: plugin/conf.c:824
+msgid "FG Color:"
+msgstr ""
+
+#: plugin/conf.c:838
+msgid "Template:"
+msgstr ""
+
+#: plugin/conf.c:842
+msgid "Select Template File"
+msgstr ""
+
+#: plugin/conf.c:855
+msgid "Theme:"
+msgstr ""
+
+#: plugin/conf.c:870
+msgid "GFM:"
+msgstr ""
+
+#: plugin/conf.c:874
+msgid "Enable GFM (tables, tasks, strikethrough, footnotes)"
+msgstr ""
+
+#: plugin/conf.c:881
+msgid "Allow HTML:"
+msgstr ""
+
+#: plugin/conf.c:885
+msgid "Allow raw HTML passthrough"
+msgstr ""
+
+#: plugin/conf.c:892
+msgid "Scroll Sync:"
+msgstr ""
+
+#: plugin/conf.c:896
+msgid "Sync preview scroll position with editor"
+msgstr ""
+
+#: plugin/conf.c:903
+msgid "Show TOC:"
+msgstr ""
+
+#: plugin/conf.c:907
+msgid "Show TOC (table of contents)"
+msgstr ""
+
+#: plugin/conf.c:914
+msgid "TOC depth:"
+msgstr ""
+
+#: plugin/conf.c:926
+msgid "Zoom:"
+msgstr ""
+
+#: plugin/viewer.c:354
+msgid "Copy"
+msgstr ""
+
+#: plugin/viewer.c:355
+msgid "Select All"
+msgstr ""
+
+#: plugin/viewer.c:356
+msgid "Copy as Plain Text"
+msgstr ""

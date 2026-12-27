@@ -56,6 +56,8 @@ void markdown_gtk_table_attach(MarkdownGtkTable *table, GtkWidget *child,
   gtk_table_attach(table, child, left_attach, right_attach, top_attach,
     bottom_attach, xoptions, yoptions, 0, 0);
 #else
+  (void) xoptions;
+  (void) yoptions;
   gtk_grid_attach(table, child, left_attach, top_attach,
     right_attach - left_attach, bottom_attach - top_attach);
 #endif

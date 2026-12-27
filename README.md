@@ -1,106 +1,121 @@
 # geany-markdown
 
-Geany 的 Markdown 预览插件（源自 geany-plugins 2.0 的 `markdown` 插件），可独立构建：渲染核心与 GTK/Geany 解耦，带命令行渲染器 `md2html` 用来跑无界面测试。
+A standalone-buildable Geany Markdown preview plugin (derived from the `markdown` plugin in geany-plugins 2.0). The rendering core is decoupled from GTK/Geany and comes with a headless CLI renderer `md2html` for tests and scripting.
 
-## 目录
+- Current version: **0.4.2**
+- Language switcher / Chinese documentation: see [README.zh-CN.md](README.zh-CN.md) for the Chinese guide.
+
+## Layout
 
 ```
-core/          渲染核心（纯 libc，不依赖 GTK/glib）：md_render_html_ex / md_render_document_ex
-cli/           md2html 命令行渲染器
-plugin/        Geany 插件源码（viewer/conf/plugin，渲染调用 core）
-vendor/md4c/   解析器 md4c 源码（MIT，随仓库提供，不要修改）
-tests/         tests/cases/*.md + 金样 *.html，run-tests.sh 逐字节比较 + 参数/源码检查
-Makefile       all / test / plugin / clean
+core/          Rendering core (pure libc, no GTK/glib): md_render_html_ex / md_render_document_ex
+cli/           md2html command-line renderer
+plugin/        Geany plugin sources (plugin / viewer / conf), calling core
+vendor/md4c/   md4c parser (MIT license, vendored unmodified)
+po/            gettext catalogs (POTFILES.in, geany-markdown.pot, zh_CN.po)
+tests/         tests/cases/*.md + *.html goldens and run-tests.sh
+Makefile       all / test / lint / plugin / translations / install / uninstall / clean
+install.sh     Installer script (backs up and updates geany.conf and session.conf)
+.github/       GitHub Actions CI workflow
+LICENSE        GPL-2.0 license (kept from upstream geany-plugins markdown plugin)
 ```
 
-## 构建
+## Build, Lint, Test
 
-- `make` / `make test` 只需要 C 编译器和 make（core 只用 libc，无第三方库）
-- `make plugin` / `make install` 需要 `gtk+-3.0`、`webkit2gtk-4.1`、`geany` 的 pkg-config 开发包
+- `make`, `make lint`, and `make test` need only a C compiler and `make` (plus `gettext` for `msgfmt` checks in tests). `core/` links only against libc.
+- `make plugin` needs pkg-config entries for `gtk+-3.0`, `webkit2gtk-4.1`, and `geany`.
 
 ```bash
-make            # bin/md2html
-make test       # 当前 pass=273 fail=0（验收要求 pass ≥ 60、fail=0，不低于上一轮）
-make plugin     # build/markdown.so（有 gtk3/webkit2gtk-4.1/geany 开发包时）
-bin/md2html --toc --standalone --theme dark tests/cases/10-toc.md
+make            # builds bin/md2html
+make lint       # gcc -fsyntax-only -Wall -Wextra -Wpedantic -Werror on core/, cli/ (and plugin/ when GTK dev packages exist)
+make test       # runs lint first, then tests/run-tests.sh -> pass=N fail=0 (currently pass=384 fail=0)
+make plugin     # builds build/markdown.so
+make translations  # compiles po/*.po into locale/<lang>/LC_MESSAGES/geany-markdown.mo via msgfmt
 ```
 
-## 安装
+CI (`.github/workflows/ci.yml`) runs two jobs on `ubuntu-latest`: one **without GTK installed** (`make lint`, `make`, `make test`) and one **with GTK3/WebKitGTK 4.1/Geany dev packages** (`make lint`, `make test`, `make plugin`, `make translations`).
 
-### 方式一：`install.sh`（推荐，自动备份并同时写 `geany.conf` 和 `session.conf`）
+## Installation
+
+### Option 1: `install.sh` (recommended)
+
+`install.sh` builds the plugin, creates timestamped backups, installs `markdown.so`, and **updates both `geany.conf` and `session.conf`** so Geany's exit-time session save cannot overwrite the plugin settings.
 
 ```bash
-# 用户目录安装（默认 --prefix 也是 ~/.local）
+# User-local install (default --prefix is ~/.local)
 ./install.sh --prefix ~/.local
-# 或直接默认前缀：
-./install.sh
 
-# 指定非默认 Geany 配置目录（默认 $XDG_CONFIG_HOME/geany 或 ~/.config/geany）
+# System-wide install (requires root privileges)
+sudo ./install.sh --prefix /usr/local
+
+# Custom Geany configuration directory (default: $XDG_CONFIG_HOME/geany or ~/.config/geany)
 ./install.sh --prefix ~/.local --config-dir ~/.config/geany
 ```
 
-`install.sh`（bash，`set -e`）依次执行：
-1. `make plugin` 编译出 `build/markdown.so`；
-2. 对已存在的 `markdown.so`、`geany.conf`、`session.conf` 生成带时间戳的备份（`.bak.YYYYmmddHHMMSS`，同秒不覆盖旧备份）；
-3. 把 `markdown.so` 拷入 `<PREFIX>/lib/geany/plugins/markdown.so`；
-4. **同时**修改 `geany.conf` 与 `session.conf` 的 `[plugins]` 段：`load_plugins=true`、`custom_plugin_path=<PREFIX>/lib/geany/plugins`、`active_plugins=`（保留你已有的其他插件，追加 `markdown.so` 并去重）；
-5. 若检测到 Geany 进程仍在运行则发出警告，并提示**完全退出并重启 Geany**。
+What `install.sh` does:
+1. Runs `make plugin PREFIX=<prefix>` and `make translations` (when `msgfmt` is available).
+2. Backs up any existing `markdown.so`, `geany.conf`, and `session.conf` to `<file>.bak.YYYYmmddHHMMSS` (never clobbers an existing backup).
+3. Copies `markdown.so` into `<prefix>/lib/geany/plugins/` and any built `.mo` files into `<prefix>/share/locale/<lang>/LC_MESSAGES/`.
+4. Updates `[plugins]` in **both** `geany.conf` and `session.conf`:
+   - `load_plugins=true`
+   - `custom_plugin_path=<prefix>/lib/geany/plugins`
+   - `active_plugins=` with `markdown.so` appended (your existing active plugins are preserved and `markdown.so` is de-duplicated).
+5. Warns if a `geany` process is still running and reminds you to **fully quit and restart Geany**.
 
-为什么必须同时改 `session.conf`：Geany 退出时会把内存中的 `[plugins]` 写进 `session.conf`，下次启动时 `session.conf` 的 `[plugins]` 又会覆盖 `geany.conf`。只改 `geany.conf`（或在 Geany 运行时改完让它正常退出）经常被覆盖回旧值。
-
-### 方式二：Makefile `install`（用户目录 / 系统目录）
+### Option 2: Makefile `install` (user directory or system directory)
 
 ```bash
-# 用户目录安装：装到 ~/.local/lib/geany/plugins/markdown.so
+# User directory: installs to ~/.local/lib/geany/plugins/markdown.so
 make install PREFIX=~/.local
 
-# 系统目录安装（需要 root 权限）：装到 /usr/local/lib/geany/plugins/markdown.so
+# System directory: installs to /usr/local/lib/geany/plugins/markdown.so
 sudo make install PREFIX=/usr/local
-# 或发行版常见的 /usr 前缀：sudo make install PREFIX=/usr  -> /usr/lib/geany/plugins/markdown.so
+
+# If your distribution keeps plugins under /usr/lib/geany/plugins:
+sudo make install PREFIX=/usr
 ```
 
-`make install` 把 `.so` 装进 `$(PREFIX)/lib/geany/plugins/`，并打印需要在 **`geany.conf` 与 `session.conf`** 两个文件的 `[plugins]` 段里设置的配置（若用 `make install`，这两个文件需要你自己按打印内容写入）：
+`make install` copies `markdown.so` into `$(PREFIX)/lib/geany/plugins/` and prints the lines you need to add yourself to the `[plugins]` section of **both `geany.conf` and `session.conf`** (also supports `DESTDIR` for packaging):
 
 ```ini
 [plugins]
 load_plugins=true
-custom_plugin_path=/home/你的用户名/.local/lib/geany/plugins
+custom_plugin_path=/home/you/.local/lib/geany/plugins
 active_plugins=markdown.so
 ```
 
-> `active_plugins` 是 Geany 的插件文件名列表（分号分隔）：如果原来已经有别的插件（例如 `active_plugins=geanygdb.so;`），请用分号接上 `markdown.so`，不要覆盖掉其他插件。`custom_plugin_path` 指向**包含 `markdown.so` 的目录**（末尾不带文件名）。
+`active_plugins` is a semicolon-separated list of plugin filenames. If other plugins are already listed (e.g. `active_plugins=geanygdb.so;`), append `markdown.so` with a semicolon instead of replacing the existing entries.
 
-### 卸载
+### Uninstall
 
 ```bash
-# 方式一：install.sh 卸载（删除 .so，并同时清理 geany.conf 与 session.conf 里 active_plugins 的 markdown.so，自动备份）
+# Removes markdown.so and cleans active_plugins in both geany.conf and session.conf (with backups)
 ./install.sh --uninstall --prefix ~/.local
-# 若当时装在系统目录：
 sudo ./install.sh --uninstall --prefix /usr/local
 
-# 方式二：make uninstall（只删除 $(PREFIX)/lib/geany/plugins/markdown.so 并提示清理 active_plugins）
+# Or remove only the binary via Makefile
 make uninstall PREFIX=~/.local
 sudo make uninstall PREFIX=/usr/local
 ```
 
-卸载脚本不会删除你的 `custom_plugin_path`（因为该目录可能还放了其他自定义插件）；如确认不再使用自定义插件目录，可手工清理该行。被覆盖前的旧配置和旧 `.so` 都以 `.bak.<时间戳>` 形式保留在原目录，可直接复制回去恢复。
+Uninstall keeps `custom_plugin_path` because that directory may also host other custom plugins. Timestamped `.bak.*` backups of config files and previous binaries remain alongside the originals if you want to restore them.
 
-### 怎么确认加载成功
+### How to verify the plugin loaded
 
-1. **完全退出 Geany**（`文件 → 退出`，确认 `pgrep geany` 没有残留进程），再启动 Geany。
-2. 打开 `工具(Tools) → 插件管理器(Plugin Manager)`，应能看到 **Markdown** 插件且已勾选启用（插件管理器里 `插件加载` 总开关 `load_plugins` 需为 true）。
-3. 默认在右侧**侧边栏**（若偏好设置 Position 选了 Message Window 则在底部消息窗口）出现 **`Markdown Preview`** 标签页。
-4. 打开一个 `.md`（Markdown 文件类型）文档，预览区实时显示渲染结果；修改设置后重启即可持久生效。
+1. **Fully quit Geany** (`File -> Quit`, verify `pgrep geany` returns nothing) and start it again.
+2. Open `Tools -> Plugin Manager` and confirm **Markdown** appears and is checked (`load_plugins=true`).
+3. Look for the **`Markdown Preview`** tab in the sidebar (or in the message window at the bottom if Position is set to Message Window).
+4. Open or create a file with Markdown filetype; the preview updates as you type.
 
-## 故障排查
+## Troubleshooting
 
-- **重启后插件没加载 / 侧边栏没有 `Markdown Preview`**：多半是 `session.conf` 覆盖。检查 `~/.config/geany/geany.conf` **和** `session.conf` 两个文件 `[plugins]` 段是否都有 `load_plugins=true`、正确的 `custom_plugin_path=...` 且 `active_plugins=` 包含 `markdown.so`。若刚才是 Geany 开着时改的 conf，Geany 退出时已把内存旧值写回 `session.conf` —— 请**先完全退出 Geany** 后重跑 `./install.sh --prefix <原前缀>`，再启动 Geany。
-- **换了新 `.so` 但行为还是旧的**：本插件用 `plugin_module_make_resident()` 常驻内存（防止 GType 重复注册崩溃），在插件管理器里取消勾选再勾选**不会重新加载新二进制**。任何升级/改配置后都必须**完全退出并重启 Geany**。
-- **Ctrl+C / Ctrl+A 复制/全选没反应**：先用鼠标**点击预览区域让它获得焦点**再按快捷键（焦点在编辑器时按 Ctrl+C/Ctrl+A 依然是编辑器的复制/全选，这是刻意设计）。也可在预览上右键选择 `Copy` / `Select All`。
-- **编译报错 `Package gtk+-3.0 / webkit2gtk-4.1 / geany was not found`**：`make plugin` 需要 `pkg-config` 和 GTK3、WebKitGTK 4.1（非 4.0）、Geany 的开发头文件包（如 Debian/Ubuntu 上的 `libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`libgeany-dev`，包名以发行版为准）。
-- **想回滚配置或插件二进制**：到 `~/.config/geany/` 找 `geany.conf.bak.<时间戳>`、`session.conf.bak.<时间戳>`，到 `<前缀>/lib/geany/plugins/` 找 `markdown.so.bak.<时间戳>`，先退出 Geany 再复制回原文件名。
+- **Plugin does not load after restart, or old settings keep coming back (`session.conf` override)**: On exit, Geany writes its in-memory `[plugins]` settings to `session.conf`, and on startup `session.conf` overrides `geany.conf`. Editing only `geany.conf` while Geany is running — or editing it and then quitting Geany — often gets overwritten. Fix: **fully quit Geany first** (`pgrep geany` shows no process), re-run `./install.sh --prefix <original-prefix>` (or edit both `geany.conf` and `session.conf` `[plugins]` sections), then start Geany.
+- **Updated `.so` but behavior did not change**: The plugin calls `plugin_module_make_resident()` to avoid GType re-registration crashes, so unchecking/rechecking it in the Plugin Manager does **not** reload a new binary. Always fully quit and restart the Geany process after replacing the `.so`.
+- **Ctrl+C / Ctrl+A does nothing in preview**: Make sure keyboard focus is in the preview pane (click or drag-select text in the preview first). Keyboard shortcuts are intentionally bound only to the preview WebView so editor `Ctrl+C`/`Ctrl+A` keep working in the editor.
+- **Build fails with missing `gtk+-3.0`, `webkit2gtk-4.1`, or `geany`**: Install `pkg-config` and development packages for GTK 3, **WebKitGTK 4.1** (not 4.0), and Geany (on Debian/Ubuntu: `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libgeany-dev`).
+- **Restoring backups**: Backups are saved next to the originals as `geany.conf.bak.<timestamp>`, `session.conf.bak.<timestamp>` in your Geany config directory and `markdown.so.bak.<timestamp>` in `<prefix>/lib/geany/plugins/`. Quit Geany before copying them back.
 
-## md2html 参数
+## `md2html` CLI
 
 ```
 md2html [--standalone] [--template FILE] [--title TITLE] [--theme light|dark]
@@ -108,113 +123,155 @@ md2html [--standalone] [--template FILE] [--title TITLE] [--theme light|dark]
         [--no-highlight] [--out FILE] [--watch] [--version] [--help] [FILE]
 ```
 
-| 参数 | 说明 | 默认 |
-|------|------|------|
-| `FILE` | 输入 Markdown 文件；省略时从 stdin 读取（`--watch` 时必须给文件） | stdin |
-| `--standalone` | 套模板输出完整 HTML 文档（`<!DOCTYPE html>...`）；不加则输出片段 | 片段模式 |
-| `--template FILE` | 自定义模板文件；占位符见下文 | 内置默认模板 `md_default_template()` |
-| `--title TITLE` | 文档标题（HTML 转义），优先级高于 front matter 的 `title` | front matter `title` 或 `Markdown Preview` |
-| `--theme light\|dark` | 内置主题（`--standalone` 生效） | `light` |
-| `--css FILE` | 在内置主题 CSS 之后追加 CSS 文件内容 | 无 |
-| `--toc` | 生成 TOC：填入 `toc_out` / 模板 `@@toc@@`，并把正文独立一行的 `[TOC]`/`[toc]` 替换成目录 | 关闭（正文有 `[TOC]` 或 front matter `toc: true` 也会生成） |
-| `--no-toc` | 彻底关闭目录：模板 `@@toc@@` 置空串，正文 `[TOC]` 也不生成目录。与 `--toc` 互斥，**后写的覆盖先写的**（`--toc --no-toc` 关、`--no-toc --toc` 开），并优先于 front matter `toc: true` | 关闭 |
-| `--toc-depth N` | TOC 深度 `1`–`6`；超过 N 级的标题**不进 TOC**，但仍生成 `id` | `3` |
-| `--no-gfm` | 关闭 GFM（表格/任务列表/删除线/宽松自动链接/脚注），回到 CommonMark | GFM 开 |
-| `--allow-html` | 允许原始 HTML 原样透传（关闭安全清洗） | 清洗开（原始 HTML 转义） |
-| `--no-highlight` | 关闭代码块着色（保留 `class="language-<lang>"`） | 着色开 |
-| `--out FILE` | 把输出写入文件 `FILE`（与 stdout 模式字节一致）；写文件失败退出码 1 | 写 stdout |
-| `--watch` | 每 500ms 检查输入 mtime（含纳秒与文件大小）变更后重渲染；首次立即渲染一次。须配合 `--out FILE` 与输入 `FILE`，否则退出码 2 | 关闭 |
-| `--version` / `--help`（`-h`） | 打印版本 / 全部参数帮助 | — |
+| Option | Description | Default |
+|--------|-------------|---------|
+| `FILE` | Input Markdown file (stdin when omitted; `FILE` is required with `--watch`) | stdin |
+| `--standalone` | Wrap fragment in a full HTML document via the template | fragment only |
+| `--template FILE` | Custom template file with `@@...@@` placeholders | built-in default template |
+| `--title TITLE` | Document title (HTML-escaped; overrides front matter `title`) | front matter `title` or `Markdown Preview` |
+| `--theme light\|dark` | Built-in theme (affects `--standalone` output CSS) | `light` |
+| `--css FILE` | Extra CSS appended after theme CSS | none |
+| `--toc` | Build TOC for `@@toc@@` and replace body `[TOC]`/`[toc]` placeholders | off unless `[TOC]` or front matter `toc: true` |
+| `--no-toc` | Disable TOC completely: `@@toc@@` becomes empty and `[TOC]` is not expanded. Mutually overrides `--toc` (last flag wins) and wins over front matter `toc: true` | off |
+| `--toc-depth N` | TOC depth `1`–`6` (invalid values exit 2). Headings deeper than N still get `id` but are excluded from TOC | **`2`** |
+| `--no-gfm` | CommonMark only (disable tables, task lists, strikethrough, permissive autolinks, footnotes) | GFM on |
+| `--allow-html` | Allow raw HTML to pass through (disable sanitizer) | sanitize on |
+| `--no-highlight` | Disable code token coloring (language label and `language-*` class remain) | highlight on |
+| `--out FILE` | Write output to `FILE` (byte-identical to stdout mode; I/O failure exits 1) | stdout |
+| `--watch` | Render once immediately, then poll input mtime every 500ms and re-render on change. Requires `--out` and `FILE` | off |
+| `--version`, `-h`, `--help` | Print version or English help and exit | — |
 
-退出码：`0` 成功；`1` 读取/渲染/写出失败；`2` 参数错误（未知参数、`--toc-depth` 非 1–6 整数、`--watch` 缺 `--out` 或缺输入文件、`--theme` 非 light/dark 等）。
+Exit codes: `0` success, `1` read/render/write failure, `2` invalid command-line arguments (unknown flag, bad `--toc-depth` or `--theme`, missing argument value, invalid `--watch` combination, multiple input files).
 
-### 使用示例
+Examples:
 
 ```bash
 bin/md2html --toc --toc-depth 2 --standalone --theme dark README.md --out /tmp/readme.html
-bin/md2html --watch --out /tmp/live.html README.md    # 前台监听，修改 README.md 后 ≤500ms 自动重渲染
+bin/md2html --no-toc --standalone notes.md            # full document without any TOC
+bin/md2html --watch --out /tmp/live.html notes.md     # re-renders within ~500ms after edits
 ```
 
-## 渲染能力
+## Rendering features
 
-- **GFM**：表格、任务列表（`<input type="checkbox" ... disabled>`）、删除线、宽松自动链接（URL / 邮箱 / www）、脚注；`--no-gfm` 回到 CommonMark
-- **锚点与目录**：
-  - h1–h6 自动加 `id`：保留中文/UTF-8 文字与非 ASCII 字符、英文转小写、空白/`-`/`_` 归一成单个 `-`、去首尾 `-`
-  - **slug 边界**：纯标点（含中文/全角标点 `！！！`）或纯 emoji 标题回退为 `section`
-  - **去重**：重复 slug 依次 `-2`、`-3`……全局去重，包含与字面 `section-2` / `section` 的交叉冲突（例如 `section-2`、两个标点标题、字面 `section` 依次得到 `section-2`、`section`、`section-3`、`section-4`）；使用动态缓冲不截断长标题
-  - **已有 `id` 的标题不重复加**：开启 `--allow-html` 时若 HTML 标题标签本身带 `id="..."`，开始标签原样保留，目录直接链接到该已有 `id`；带其他属性的 `<hN class="...">` 会插入 `id` 而不丢属性
-  - **TOC 深度**：`--toc-depth N`（1–6，默认 3），超过深度的标题不进入目录但仍有 `id`；`--toc` 填充模板 `@@toc@@` 并替换正文 `[TOC]`/`[toc]`（纯片段模式不自动在片段顶部插入 `<nav>`，需要目录请用 `--standalone` 或 `[TOC]`）
-- **YAML front matter**：
-  - 文档第一行（可有 UTF-8 BOM）是独立 `---` 且后面存在结束行 `---`（或 `...`）时识别为 front matter；**没有结束行则不当成 front matter**（仍按普通 Markdown 的 `<hr>` 等渲染，行为与 0.3.0 一致）
-  - front matter 本身**不进正文**
-  - `title`：支持裸值或单/双引号包裹；用于 `@@title@@` / `<title>`，会做 HTML 转义（`&` `<` `>` `"`）。命令行显式 `--title` 优先；都没有则回退 `Markdown Preview`
-  - `toc`：布尔值（`true/false`、`yes/no`、`on/off`、`1/0`，不区分大小写）；`toc: true` 相当于开启 `--toc`，`toc: false` 关闭自动 TOC（正文里手写 `[TOC]` 仍会按占位符替换）
-- **HTML 清洗（默认）**：禁用原始 HTML（`--allow-html` 放行）；`javascript:` 链接编码成 `javascript&#58;`；`@@title@@` 做 HTML 转义
-- **代码块着色**：统一只用 `.tok-kw`（关键字）/ `.tok-str`（字符串）/ `.tok-com`（注释）三类 span，保留 `class="language-<lang>"`，`--no-highlight` 关闭：
+- **GFM**: tables, task lists, strikethrough, permissive URL/email/www autolinks, footnotes (`--no-gfm` reverts to CommonMark).
+- **Heading anchors and TOC**:
+  - Auto `id` on h1–h6: English lowercased, spaces/`_`/`-` collapse to `-`, non-ASCII letters kept.
+  - Pure-punctuation (including fullwidth/CJK punctuation) or pure-emoji headings fall back to `section`.
+  - Duplicate slugs are de-duplicated globally with `-2`, `-3`, ... including collisions with literal `section` / `section-2` headings. Long slugs use dynamic buffers without truncation.
+  - Headings that already carry an `id` attribute (with `--allow-html`) are left untouched and linked by their existing `id`; other attributes are preserved.
+  - **Default TOC depth is `2`** (`toc` is enabled by default in the plugin). Deeper headings keep their `id` but do not appear in the TOC unless `--toc-depth N` (1–6) or `[render] toc_depth` raises the limit.
+  - TOC appears at `@@toc@@` in the document template and replaces `[TOC]`/`[toc]` in the body; `--no-toc` or `[render] toc=false` suppresses both.
+- **YAML front matter**: Parsed only when line 1 (after optional UTF-8 BOM) is standalone `---` and a closing `---` or `...` line exists. Front matter never appears in the body. Supported keys:
+  - `title`: raw or single/double-quoted value; used for `@@title@@` and `<title>` after HTML escaping. Explicit `--title` takes precedence; fallback is `Markdown Preview`.
+  - `toc`: boolean (`true/false`, `yes/no`, `on/off`, `1/0`, case-insensitive). Unclosed `---` without a closing line is treated as ordinary Markdown (unchanged legacy behavior).
+- **Sanitization (default on)**: Raw HTML is escaped unless `--allow-html` is set; `javascript:` URLs are rewritten as `javascript&#58;`.
+- **Themes and template**: `light` and `dark` CSS built in, `extra_css`/`--css` appended; template placeholders `@@markdown@@ @@title@@ @@toc@@ @@css@@ @@font_name@@ @@code_font_name@@ @@font_point_size@@ @@code_font_point_size@@ @@bg_color@@ @@fg_color@@`. Legacy C APIs `md_render_html` and `md_render_document` remain available.
+- **Code block language labels (P18)**: Fenced blocks with an info string render as:
+  ```html
+  <div class="code-block"><div class="code-lang">python</div><pre><code class="language-python">...</code></pre></div>
+  ```
+  Blocks without a language tag render plain `<pre><code>...</code></pre>` with **no** `code-lang` label. Label and block styles are included in both `light` and `dark` theme CSS. Labels are shown even with `--no-highlight`; `--no-highlight` disables the `.tok-*` token spans.
+- **Code highlighting languages** (token classes are strictly `.tok-kw`, `.tok-str`, `.tok-com`):
 
-  | 语言 | 标签（含别名） |
-  |------|----------------|
-  | C | `c`、`h` |
+  | Language | Fence info tags |
+  |----------|-----------------|
+  | C | `c`, `h` |
+  | C++ (new) | `cpp`, `c++`, `cc`, `cxx` |
   | Go | `go` |
-  | Python | `python`、`py` |
-  | JavaScript | `js`、`javascript` |
+  | Python | `python`, `py` |
+  | JavaScript | `js`, `javascript` |
+  | TypeScript (new) | `ts`, `typescript` |
   | JSON | `json` |
-  | Bash | `bash`、`sh`、`shell` |
-  | Rust（新增） | `rust`、`rs` |
-  | Java（新增） | `java` |
-  | CSS（新增） | `css` |
-  | SQL（新增，关键字不区分大小写，`--`/`/* */` 注释） | `sql` |
-  | YAML（新增） | `yaml`、`yml` |
-  | XML（新增，`<!-- -->` 注释） | `xml` |
-  | Diff（新增，行首 `+`/`-`/`@@` 着色） | `diff`、`patch` |
-  | Markdown（新增，反引号代码/注释/TODO） | `markdown`、`md` |
+  | Bash / Shell | `bash`, `sh`, `shell` |
+  | Rust | `rust`, `rs` |
+  | Java | `java` |
+  | CSS | `css` |
+  | SQL (case-insensitive keywords, `--` and block comments) | `sql` |
+  | YAML | `yaml`, `yml` |
+  | XML | `xml` |
+  | HTML (new, `<!-- -->` comments, tag/attr keywords) | `html`, `htm` |
+  | Diff / Patch | `diff`, `patch` |
+  | Markdown | `markdown`, `md` |
+  | Ruby / Kotlin / Swift / PHP (bonus) | `ruby`/`rb`, `kotlin`, `swift`, `php` |
 
-- **主题与模板**：内置 `light` / `dark` CSS（`--theme`），`--css FILE` 追加；模板占位符：
-  `@@markdown@@ @@title@@ @@toc@@ @@css@@ @@font_name@@ @@code_font_name@@ @@font_point_size@@ @@code_font_point_size@@ @@bg_color@@ @@fg_color@@`
-  旧接口 `md_render_html` / `md_render_document` 继续可用（默认 GFM+清洗+着色、亮色主题）。
+## Plugin configuration (`markdown.conf`)
 
-## 插件配置与功能
+Stored at `<geany configdir>/plugins/markdown/markdown.conf`. Older configs missing `[render]` or individual keys fall back to defaults without warnings or crashes.
 
-配置文件位于 `<configdir>/plugins/markdown/markdown.conf`（旧配置缺少 `[render]` 段或某个键时不报错，按默认值处理）。
+| Group | Key | Values | Default | Description |
+|-------|-----|--------|---------|-------------|
+| `[general]` | `template` | path | empty (uses `template.html` next to config) | Preview HTML template |
+| `[view]` | `position` | `0` sidebar / `1` message window | `0` | Preview tab location |
+| `[view]` | `font_name` / `code_font_name` | font family | `Serif` / `Monospace` | Preview body / code font |
+| `[view]` | `font_point_size` / `code_font_point_size` | integer pt | `12` | Body / code font size |
+| `[view]` | `bg_color` / `fg_color` | `#rrggbb` | `#ffffff` / `#000000` | Preview background / text color |
+| `[render]` | `theme` | `light` or `dark` | `light` | Theme for preview and export |
+| `[render]` | `gfm` | bool | `true` | Enable GFM extensions |
+| `[render]` | `allow_html` | bool | `false` | Allow raw HTML (`false` sanitizes) |
+| `[render]` | `scroll_sync` | bool | `true` | Sync preview scroll to editor proportionally |
+| `[render]` | `toc` | bool | `true` | Show TOC (`@@toc@@` and `[TOC]`); `false` suppresses both |
+| `[render]` | `toc_depth` | integer `1`–`6` | **`2`** | Maximum heading level included in TOC; explicit values from old configs are honored, out-of-range values fall back to `2` |
+| `[render]` | `zoom` | float `0.5`–`3.0` | `1.0` | Preview zoom level (persisted from shortcuts and preferences) |
 
-| 段 | 键 | 类型 / 取值 | 默认值 | 说明 |
-|----|----|-------------|--------|------|
-| `[general]` | `template` | 文件路径 | 空（用同目录 `template.html`） | 自定义 HTML 模板；新生成的 `template.html` 与 CLI 内置默认模板一致 |
-| `[view]` | `position` | `0`（侧边栏）/ `1`（底部消息窗） | `0` | 预览面板位置 |
-| `[view]` | `font_name` / `code_font_name` | 字体名 | `Serif` / `Monospace` | 正文 / 代码字体 |
-| `[view]` | `font_point_size` / `code_font_point_size` | 整数磅值 | `12` | 正文 / 代码字号 |
-| `[view]` | `bg_color` / `fg_color` | 颜色 `#rrggbb` | `#ffffff` / `#000000` | 预览背景 / 文字色（预览模板替换） |
-| `[render]` | `theme` | `light` 或 `dark` | `light` | 预览与导出主题（非法值按 `light`） |
-| `[render]` | `gfm` | `true` / `false` | `true` | 是否开启 GFM 扩展 |
-| `[render]` | `allow_html` | `true` / `false` | `false` | 是否放行原始 HTML（`false` 时清洗转义） |
-| `[render]` | `scroll_sync` | `true` / `false` | `true` | 编辑器滚动/光标移动时按比例同步预览滚动位置 |
-| `[render]` | `toc` | `true` / `false` | `true` | 是否显示目录：同时控制模板 `@@toc@@` 与正文独立一行 `[TOC]`；`false` 时二者都不生成 `<nav class="toc">` |
-| `[render]` | `toc_depth` | 整数 `1`–`6` | `3` | TOC 最大标题级数（对应 core 的 `MD_OPT_TOC_DEPTH(n)`）；超出深度的标题不进 TOC 但仍有 `id`；非法/越界值按 `3` |
+Preferences dialog rows (in order): Position, Font, Code Font, BG Color, FG Color, Template, Theme, GFM, Allow HTML, Scroll Sync, Show TOC, TOC depth, Zoom. Clicking OK or Apply writes all `[render]` and `[view]` values back to `markdown.conf` immediately.
 
-**偏好对话框**（Plugin Preferences）：在 Position / Font / Code Font / BG Color / FG Color / Template 之后依次新增：
-Theme（`light`/`dark` 下拉框）、GFM（复选框）、Allow HTML（复选框）、Scroll Sync（复选框）、**Show TOC**（复选框）与 **TOC depth**（`1`–`6` 数值框 `GtkSpinButton`）。
-点 OK / Apply 时通过 GObject 属性写入 keyfile 的 `[render]` 段并**立即保存**到 `markdown.conf`；`viewer.c` 从同样的 `markdown_config_get_bool/get_str/get_int` 读取 `theme`/`gfm`/`allow_html`/`toc`/`toc_depth`，`scroll_sync` 由 `plugin.c` 读取，读、写、用三处键名与默认值完全一致。
+## Preview behavior details
 
-**插件运行行为**：
+- **Copy / Select All shortcuts (P7/P10)**: Bound **directly on the `WebKitWebView` itself** using both `g_signal_connect(viewer, "key-press-event", ...)` and a `GtkEventControllerKey` (`key-pressed`, GTK >= 3.24) attached to the webview, so keys are caught even when GTK focus is on an internal child widget of WebKitGTK. Neither handler checks outer `gtk_widget_is_focus()`. `Ctrl+C` runs `WEBKIT_EDITING_COMMAND_COPY`, `Ctrl+A` runs `WEBKIT_EDITING_COMMAND_SELECT_ALL` via `webkit_web_view_execute_editing_command`, and returns `TRUE` to stop propagation. Handlers are attached only to the preview widget/controller — editor `Ctrl+C`/`Ctrl+A` never reach them.
+  - Manual verification: drag-select text in preview, press `Ctrl+C`, then run `xclip -o -selection clipboard` — it prints the selected text. Press `Ctrl+A` then `Ctrl+C` — `xclip -o -selection clipboard` prints the whole preview text.
+- **Context menu**: Right-click in preview shows `Copy`, `Select All`, and `Copy as Plain Text`. `Copy` and `Copy as Plain Text` are insensitive (grayed out) when nothing is selected; `Select All` remains enabled.
+- **Zoom shortcuts (P15)**: `Ctrl+0` resets zoom to `1.0`, `Ctrl+=` or `Ctrl++` zooms in by `0.1`, `Ctrl+-` zooms out by `0.1`. Implemented with `webkit_web_view_set_zoom_level` and clamped to **`0.5`–`3.0`**. Each change persists `zoom` into `[render]` in `markdown.conf` (debounced idle save) and a Zoom spin box in Preferences (0.5–3.0, step 0.1) also reads and writes `zoom`. Bound only to the preview webview/controller, never affecting the editor.
+- **Links (P14)**: The viewer handles WebKit `decide-policy` for link-click navigation/new-window actions:
+  - `#anchor` links jump within the page via DOM (`getElementById(...).scrollIntoView()`) and `webkit_policy_decision_ignore` — the whole page is **not** reloaded.
+  - `http://` and `https://` links open in the system default browser via `gtk_show_uri_on_window` (fallback `gtk_show_uri`) and the preview decision is ignored — preview content stays unchanged.
+  - Relative file links and other non-web links are ignored (`webkit_policy_decision_ignore`) so the preview never navigates away. Programmatic `webkit_web_view_load_html` loads are not intercepted.
+- **Preview hang prevention (P1)** and **scroll/save behavior (P3/P4)**: no nested main loops, scroll restored in idle, unchanged markdown not re-queued, single coalesced idle update with `update_handle` cleared on entry, synchronous refresh on Geany's real `document-save` signal (invalid signal names are never connected, and all manual signal disconnects are guarded by `handler_id > 0`), and export matching `md2html --standalone` with the same TOC/theme/GFM options and default `<basename>.html` filename.
 
-- **预览不卡死**：`viewer.c` 不再在信号回调中跑嵌套主循环；WebKit 加载完成后的滚动位置恢复放到 `g_idle_add` 中执行；`markdown_viewer_set_markdown` 对相同文本与编码直接返回不排队；`markdown_viewer_queue_update` 最多只保留一个 idle source；`markdown_viewer_update_view` 在入口清零 `update_handle` 并返回 `FALSE`，不手动移除正在运行的 idle source；所有 idle 句柄在 `finalize` 中清理。编辑时保留 idle 合并防抖。
-- **滚动同步**：`editor-notify` 收到 `SCN_UPDATEUI`（滚动或光标变化）时按 idle 节流合并，读取 `SCI_GETFIRSTVISIBLELINE`（经 `SCI_DOCLINEFROMVISIBLE` 换算）与 `SCI_GETLINECOUNT` 计算比例 `ratio`（限制在 `[0,1]`），调用 `webkit_web_view_evaluate_javascript` 执行 `window.scrollTo(0, ratio * (document.documentElement.scrollHeight - window.innerHeight))`；信息缺失或 `scroll_sync=false` 或预览隐藏时静默跳过。
-- **保存即刷新**：连接 Geany `document-save` 与 `document-save-as` 信号，保存时同步取消 pending idle 并立即刷新预览（编辑防抖不受影响）。
-- **预览快捷键与右键菜单（复制/全选）**：
-  - `Ctrl+C` 复制预览中选中的文本到系统剪贴板（`webkit_web_view_execute_editing_command(..., WEBKIT_EDITING_COMMAND_COPY)`），`Ctrl+A` 全选预览（`WEBKIT_EDITING_COMMAND_SELECT_ALL`）。
-  - 实现方式：`md_plugin_init` 只把 `key-press-event` 连接在预览 WebView 控件上（不挂到 Geany 主窗口或全局），处理函数 `markdown_viewer_key_press` 先确认 webview 拥有焦点且按下 `GDK_CONTROL_MASK`，执行命令后返回 `TRUE` 阻止事件继续传给 Geany 主窗口加速器；**编辑器里的 `Ctrl+C`/`Ctrl+A` 完全不受影响**。
-  - 预览右键菜单：`Copy`、`Select All`、`Copy as Plain Text`。无选区时 `Copy` 与 `Copy as Plain Text` 自动置灰（复用 WebKit 默认菜单 `Copy` 项的可用状态判断），`Select All` 保持可用；`Copy as Plain Text` 取 `window.getSelection().toString()` 写入系统剪贴板。
-- **导出 HTML**：Tools 菜单 `Export Markdown as HTML...` 走 `markdown_viewer_get_export_html()` → core 的 `md_render_document_ex(text, len, NULL, NULL, opts, theme, NULL)`。模板、标题、GFM/清洗/着色、`toc`/`toc_depth` 选项都与预览同源，因此导出结果与
-  `md2html --standalone (--toc|--no-toc) --toc-depth <toc_depth> --theme <theme>`（当 `gfm=false` 加 `--no-gfm`，当 `allow_html=true` 加 `--allow-html`；`toc=true` 对应 `--toc`，`toc=false` 对应 `--no-toc`）**逐字节一致**。
-  导出对话框默认文件名为 `<源文件基名>.html`（源文件名去掉最后一个扩展名后加 `.html`，如 `notes.v1.md` → `notes.v1.html`，未保存文档回退 `untitled.html`）。
+## Translations / Switching UI Language (P17)
 
-## 版权与许可
+The plugin uses GNU gettext with domain **`geany-markdown`** (`GETTEXT_PACKAGE`). All user-visible strings (preferences labels, context menu, export dialog, plugin description) are wrapped in `_()`. Catalogs live in `po/` (`POTFILES.in`, `geany-markdown.pot`, `zh_CN.po`). At load time `geany_load_module` calls `main_locale_init`, `bindtextdomain`, `bind_textdomain_codeset`, and `textdomain` pointing at `MARKDOWN_LOCALEDIR` (`$(PREFIX)/share/locale`, set when `markdown.so` was compiled). When no matching `.mo` file exists, gettext automatically falls back to the English source strings.
 
-- 插件主体（`plugin/`）源自上游 geany-plugins 的 `markdown` 插件（原作者 Matthew Brush，GPL-2.0-or-later），源文件头部保留了上游版权与 GPL 声明。
-- 根目录 `LICENSE`（GPL-2.0）原样保留未改动；本仓库的修改与新增文件同样遵循 GPL-2.0-or-later。
-- `vendor/md4c/` 为第三方 Markdown 解析器（MIT 许可证，见 `vendor/md4c/LICENSE.md`），未做任何修改。
+Build and install catalogs:
 
-## 测试约定
+```bash
+make translations      # msgfmt po/zh_CN.po -> locale/zh_CN/LC_MESSAGES/geany-markdown.mo
+./install.sh --prefix ~/.local   # builds and installs .mo into ~/.local/share/locale/... as well
+```
 
-- `tests/cases/<name>.md` 与同名 `.html`（当前输出的金样，共 22 个用例：原有 12 个 + 新增 10 个覆盖 8 种新语言、slug 边界/冲突、默认 TOC 深度、front matter 正常/未闭合/`toc:false`）；改渲染行为要一起更新金样，不删旧用例、不改弱断言
-- `tests/run-tests.sh` 末尾打印 `pass=N fail=M`（要求 `pass ≥ 60`、`fail=0`），全过返回 0；除金样外还覆盖各 CLI 参数与退出码、`--watch` 实测、`--out` 实测、front matter 转义、TOC 深度边界、幂等检查、旧 API 纯 libc 链接测试、插件源码不变量检查
+Switch the interface language (standard gettext environment variables, set before launching Geany):
+
+```bash
+# Simplified Chinese UI (requires zh_CN locale or C.UTF-8 for LANGUAGE processing; glibc accepts C.UTF-8)
+LANGUAGE=zh_CN:zh LC_ALL=C.UTF-8 geany
+
+# English UI (explicitly override a Chinese system locale)
+LANGUAGE=en_US:en LC_ALL=C.UTF-8 geany
+
+# Or simply launch normally to follow the system locale (LANG / LC_ALL)
+geany
+```
+
+If your `.mo` files were placed in a custom directory rather than `<prefix>/share/locale`, point the plugin at that directory (it must contain `<lang>/LC_MESSAGES/geany-markdown.mo`):
+
+```bash
+GEANY_MARKDOWN_LOCALEDIR=/path/to/locale LANGUAGE=zh_CN LC_ALL=C.UTF-8 geany
+```
+
+**How to add a new language** (for example French):
+
+1. Create `po/fr.po` from the template (or copy `po/zh_CN.po` and clear `msgstr`s), setting `"Language: fr\n"` and UTF-8 charset in the header.
+2. Translate `msgstr` entries (keep `%s` placeholders intact; validate with `msgfmt --check --check-format po/fr.po`).
+3. Run `make translations` — the Makefile pattern rule builds every `po/*.po` into `locale/<lang>/LC_MESSAGES/geany-markdown.mo` automatically, and `install.sh` / `make install` install them under `<prefix>/share/locale/<lang>/LC_MESSAGES/`.
+4. Update `po/POTFILES.in` if you ever add a new source file that contains `_()` strings.
+
+## Tests
+
+- Golden cases: 23 `.md` + `.html` pairs in `tests/cases/` (the original 12 files are kept; expected HTML is updated only for specified rendering changes such as TOC default depth 2 and language labels; 11 new cases added since 0.3.0). Chinese strings inside test fixtures only exercise CJK slug/title handling.
+- `tests/run-tests.sh` compares every golden byte-for-byte and covers CLI options and exit codes, `--out` and live `--watch`, front matter edge cases, slug dedup boundaries, TOC defaults/depths/`--no-toc` precedence, legacy libc-only API build, plugin source invariants, packaging in isolated temp dirs with fake `HOME` (never touching real user config), `make lint`, gettext `msgfmt --check`, `.mo` translation and English fallback, and code language labels and per-language `tok-kw` coverage.
+- Test script summary line: `pass=N fail=0` (must have `fail=0`).
+
+## License and attribution
+
+- `plugin/` derives from the upstream `markdown` plugin by **Matthew Brush** in `geany-plugins` (GPL-2.0-or-later); upstream copyright and license headers are preserved in source files.
+- The root `LICENSE` file (GPL-2.0) is kept unmodified. All modifications and new project files in this repository are licensed under GPL-2.0-or-later.
+- `vendor/md4c/` is third-party code distributed under the MIT license (see `vendor/md4c/LICENSE.md`) and is completely unmodified.

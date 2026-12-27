@@ -21,15 +21,20 @@
 
 #include "config.h"
 #include <string.h>
+#include <libintl.h>
 #include <geanyplugin.h>
 #include "viewer.h"
 #include "conf.h"
+
+#ifndef _
+#define _(s) gettext(s)
+#endif
 
 static GeanyPlugin *geany_plugin = NULL;
 
 /* Should be defined by build system, this is just a fallback */
 #ifndef MARKDOWN_DOC_DIR
-#  define MARKDOWN_DOC_DIR "/usr/local/share/doc/geany-plugins/markdown"
+#  define MARKDOWN_DOC_DIR "/usr/local/share/doc/geany-markdown"
 #endif
 #ifndef MARKDOWN_HELP_FILE
 #  define MARKDOWN_HELP_FILE MARKDOWN_DOC_DIR "/html/help.html"
@@ -52,6 +57,11 @@ static void on_document_filetype_set(GObject *obj, GeanyDocument *doc, GeanyFile
 static void on_view_pos_notify(GObject *obj, GParamSpec *pspec, MarkdownViewer *viewer);
 static void on_export_as_html_activate(GtkMenuItem *item, MarkdownViewer *viewer);
 static gboolean on_viewer_key_press(GtkWidget *widget, GdkEventKey *event, gpointer data);
+static void schedule_scroll_sync(MarkdownViewer *viewer);
+#if GTK_CHECK_VERSION(3, 24, 0)
+static gboolean on_viewer_key_pressed_ctrl(GtkEventControllerKey *controller,
+  guint keyval, guint keycode, GdkModifierType state, gpointer data);
+#endif
 
 /* Plugin entry point on activation. */
 static gboolean md_plugin_init(GeanyPlugin *plugin, gpointer data)
@@ -73,8 +83,20 @@ static gboolean md_plugin_init(GeanyPlugin *plugin, gpointer data)
   g_free(conf_fn);
 
   viewer = markdown_viewer_new(conf);
-  /* Ctrl+C / Ctrl+A 只连接在预览 webview 上（不影响编辑器快捷键），webview 有焦点时拦截 */
+
+  /* Bind key handling directly on the WebKitWebView itself (never on an outer container,
+   * never on Geany's main window) so editor Ctrl+C / Ctrl+A are never affected. */
   g_signal_connect(viewer, "key-press-event", G_CALLBACK(on_viewer_key_press), NULL);
+#if GTK_CHECK_VERSION(3, 24, 0)
+  {
+    /* GtkEventControllerKey (event-controller) on the webview also receives keys when focus
+     * is on an internal child widget of WebKitGTK 4.1; widget holds its own reference. */
+    GtkEventController *key_ctrl = gtk_event_controller_key_new(viewer);
+    g_signal_connect(key_ctrl, "key-pressed", G_CALLBACK(on_viewer_key_pressed_ctrl), viewer);
+    g_object_unref(key_ctrl);
+  }
+#endif
+
   /* store as global for plugin_cleanup() */
   g_viewer = MARKDOWN_VIEWER(viewer);
   view_pos = markdown_config_get_view_pos(conf);
@@ -97,7 +119,8 @@ static gboolean md_plugin_init(GeanyPlugin *plugin, gpointer data)
   gtk_widget_show_all(g_scrolled_win);
   gtk_notebook_set_current_page(nb, page_num);
 
-  g_signal_connect(conf, "notify::view-pos", G_CALLBACK(on_view_pos_notify), viewer);
+  g_signal_connect_object(conf, "notify::view-pos",
+    G_CALLBACK(on_view_pos_notify), viewer, 0);
 
   g_export_html = gtk_menu_item_new_with_label(_("Export Markdown as HTML..."));
   gtk_menu_shell_append(GTK_MENU_SHELL(geany_plugin->geany_data->main_widgets->tools_menu), g_export_html);
@@ -106,8 +129,8 @@ static gboolean md_plugin_init(GeanyPlugin *plugin, gpointer data)
 
 #define MD_PSC(sig, cb) \
   plugin_signal_connect(geany_plugin, NULL, (sig), TRUE, G_CALLBACK(cb), viewer)
-  /* Geany takes care of disconnecting these for us when the plugin is unloaded,
-   * the macro is just to make the code smaller/clearer. */
+  /* Geany takes care of disconnecting these for us when the plugin is unloaded.
+   * Only connect real Geany core signals that exist in Geany 2.0. */
   MD_PSC("editor-notify", on_editor_notify);
   MD_PSC("document-activate", on_document_signal);
   MD_PSC("document-filetype-set", on_document_filetype_set);
@@ -115,11 +138,10 @@ static gboolean md_plugin_init(GeanyPlugin *plugin, gpointer data)
   MD_PSC("document-open", on_document_signal);
   MD_PSC("document-reload", on_document_signal);
   MD_PSC("document-save", on_document_save);
-  MD_PSC("document-save-as", on_document_save);
 #undef MD_PSC
 
   update_markdown_viewer(MARKDOWN_VIEWER(viewer));
-  g_object_unref(conf); /* viewer 持有自己的引用 */
+  g_object_unref(conf); /* The viewer holds its own reference. */
 
   return TRUE;
 }
@@ -129,7 +151,9 @@ static void md_plugin_cleanup(GeanyPlugin *plugin, gpointer data)
 {
   (void) plugin;
   (void) data;
-  if (g_scroll_sync_idle != 0) {
+  /* Geany disconnects plugin_signal_connect handlers itself on unload;
+   * never manually disconnect unowned or zero signal handler ids here. */
+  if (g_scroll_sync_idle > 0) {
     g_source_remove(g_scroll_sync_idle);
     g_scroll_sync_idle = 0;
   }
@@ -177,10 +201,8 @@ static void md_plugin_help(GeanyPlugin *plugin, gpointer data)
   g_free(prefix);
 }
 
-/* All of the various signal handlers call this function to update the
- * MarkdownViewer on specific events. markdown_viewer_set_markdown() 内部对相同
- * 文本去重并只在变化时排队 idle 更新（保留编辑防抖），因此这里不再重复 queue。
- */
+/* Sync the viewer text with the current editor buffer. markdown_viewer_set_markdown()
+ * deduplicates unchanged text and coalesces idle updates (preserving edit debounce). */
 static void
 update_markdown_viewer(MarkdownViewer *viewer)
 {
@@ -210,7 +232,43 @@ update_markdown_viewer(MarkdownViewer *viewer)
                           (nt->modificationType & SC_MOD_INSERTTEXT) || \
                           (nt->modificationType & SC_MOD_DELETETEXT)))
 
-/* 在 idle 中把编辑器首行占全文行数的比例同步到预览滚动位置（节流，避免滚动时刷屏执行 JS）。 */
+/* Preview key handler attached to the WebView itself (P10: no outer container / focus check). */
+static gboolean on_viewer_key_press(GtkWidget *widget, GdkEventKey *event, gpointer data)
+{
+  (void) data;
+  if (!MARKDOWN_IS_VIEWER(widget))
+    return FALSE;
+  return markdown_viewer_key_press(MARKDOWN_VIEWER(widget), event);
+}
+
+#if GTK_CHECK_VERSION(3, 24, 0)
+static gboolean on_viewer_key_pressed_ctrl(GtkEventControllerKey *controller,
+  guint keyval, guint keycode, GdkModifierType state, gpointer data)
+{
+  (void) controller;
+  (void) keycode;
+  return markdown_viewer_handle_key(MARKDOWN_VIEWER(data), keyval, (guint) state);
+}
+#endif
+
+/* Queue update of the markdown preview on editor text change. */
+static gboolean on_editor_notify(GObject *obj, GeanyEditor *editor,
+  SCNotification *notif, MarkdownViewer *viewer)
+{
+  (void) obj;
+  (void) editor;
+  if (notif == NULL)
+    return FALSE;
+  if (IS_MOD_NOTIF(notif)) {
+    update_markdown_viewer(viewer);
+  } else if (notif->nmhdr.code == SCN_UPDATEUI) {
+    /* Scroll or cursor movement: proportionally sync preview scroll position. */
+    schedule_scroll_sync(viewer);
+  }
+  return FALSE; /* Allow others to handle this event too */
+}
+
+/* Sync preview scroll position in a throttled idle callback. */
 static gboolean
 scroll_sync_idle_cb(gpointer data)
 {
@@ -262,33 +320,7 @@ schedule_scroll_sync(MarkdownViewer *viewer)
   }
 }
 
-/* 预览区按键：仅 Ctrl+C / Ctrl+A 交给 viewer 执行编辑命令并返回 TRUE 截停（不往 Geany 主窗口传播）。 */
-static gboolean on_viewer_key_press(GtkWidget *widget, GdkEventKey *event, gpointer data)
-{
-  (void) data;
-  if (!MARKDOWN_IS_VIEWER(widget))
-    return FALSE;
-  return markdown_viewer_key_press(MARKDOWN_VIEWER(widget), event);
-}
-
-/* Queue update of the markdown preview on editor text change. */
-static gboolean on_editor_notify(GObject *obj, GeanyEditor *editor,
-  SCNotification *notif, MarkdownViewer *viewer)
-{
-  (void) obj;
-  (void) editor;
-  if (notif == NULL)
-    return FALSE; /* Allow others to handle this event too */
-  if (IS_MOD_NOTIF(notif)) {
-    update_markdown_viewer(viewer);
-  } else if (notif->nmhdr.code == SCN_UPDATEUI) {
-    /* 滚动或光标移动时按比例同步预览滚动位置（受 scroll_sync 配置控制） */
-    schedule_scroll_sync(viewer);
-  }
-  return FALSE; /* Allow others to handle this event too */
-}
-
-/* 保存文件时立即刷新预览（不等编辑防抖 idle）。 */
+/* Save files immediately refreshes the preview without waiting for edit debounce. */
 static void on_document_save(GObject *obj, GeanyDocument *doc, MarkdownViewer *viewer)
 {
   GeanyDocument *cur;
@@ -334,6 +366,8 @@ on_view_pos_notify(GObject *obj, GParamSpec *pspec, MarkdownViewer *viewer)
   MarkdownConfigViewPos view_pos;
 
   (void) pspec;
+  if (!geany_plugin || !MARKDOWN_IS_VIEWER(viewer))
+    return;
   g_object_ref(g_scrolled_win); /* Prevent it from being destroyed */
 
   /* Remove the tab from whichever notebook its in (sidebar or msgwin) */
@@ -363,7 +397,7 @@ on_view_pos_notify(GObject *obj, GParamSpec *pspec, MarkdownViewer *viewer)
   update_markdown_viewer(viewer);
 }
 
-/* 生成导出默认文件名 `<源文件基名>.html`（UTF-8，供 GtkFileChooser current_name 使用）。 */
+/* Default export filename `<source stem>.html` (UTF-8, for GtkFileChooser current_name). */
 static gchar *default_export_name(const gchar *src_path)
 {
   gchar *base = g_path_get_basename((src_path && src_path[0]) ? src_path : "untitled.md");
@@ -392,13 +426,13 @@ static void on_export_as_html_activate(GtkMenuItem *item, MarkdownViewer *viewer
   doc = document_get_current();
   g_return_if_fail(DOC_VALID(doc));
 
-  /* 导出前确保 viewer 内部缓冲与当前编辑器内容同步 */
+  /* Make sure viewer's internal buffer matches the current editor text before export. */
   update_markdown_viewer(viewer);
 
   dialog = gtk_file_chooser_dialog_new(_("Save HTML File As"),
     GTK_WINDOW(geany_plugin->geany_data->main_widgets->window), GTK_FILE_CHOOSER_ACTION_SAVE,
-    GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
-    GTK_STOCK_SAVE, GTK_RESPONSE_ACCEPT,
+    _("_Cancel"), GTK_RESPONSE_CANCEL,
+    _("_Save"), GTK_RESPONSE_ACCEPT,
     NULL);
   gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dialog), TRUE);
 
@@ -430,7 +464,7 @@ static void on_export_as_html_activate(GtkMenuItem *item, MarkdownViewer *viewer
     if (fn == NULL || !g_file_set_contents(fn, html ? html : "", -1, &error)) {
       dialogs_show_msgbox(GTK_MESSAGE_ERROR,
         _("Failed to export Markdown HTML to file '%s': %s"),
-        fn ? fn : "", (error && error->message) ? error->message : "unknown error");
+        fn ? fn : "", (error && error->message) ? error->message : _("unknown error"));
       if (error)
         g_error_free(error);
     } else {
@@ -447,13 +481,22 @@ static void on_export_as_html_activate(GtkMenuItem *item, MarkdownViewer *viewer
 G_MODULE_EXPORT
 void geany_load_module(GeanyPlugin *plugin)
 {
-  /* setup translation */
-  main_locale_init(LOCALEDIR, GETTEXT_PACKAGE);
+  const gchar *locale_dir = MARKDOWN_LOCALEDIR;
+  const gchar *env_locale = g_getenv("GEANY_MARKDOWN_LOCALEDIR");
+
+  /* Setup gettext/i18n locale: bind domain to plugin locale directory; when .mo is absent
+   * gettext falls back to the untranslated English msgid. */
+  if (env_locale != NULL && env_locale[0] != '\0')
+    locale_dir = env_locale;
+  main_locale_init(locale_dir, GETTEXT_PACKAGE);
+  bindtextdomain(GETTEXT_PACKAGE, locale_dir);
+  bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
+  textdomain(GETTEXT_PACKAGE);
 
   /* metadata */
   plugin->info->name = "Markdown";
   plugin->info->description = _("Real-time Markdown preview");
-  plugin->info->version = "0.4.1";
+  plugin->info->version = "0.4.2";
   plugin->info->author = "Matthew Brush <mbrush@codebrainz.ca>";
 
   /* entry points */
@@ -463,11 +506,7 @@ void geany_load_module(GeanyPlugin *plugin)
   plugin->funcs->help = md_plugin_help;
 
   /* Prevent segfault in plugin when it registers GTypes and gets unloaded
-   * and when reloaded tries to re-register the GTypes.
-   * It used to be only needed in init() (e.g. when the plugin actually called
-   * some WebKit stuff), but we now see crashes with recent WebKit versions
-   * even if the module has merely been loaded (e.g. for listing in the plugin
-   * manager). */
+   * and when reloaded tries to re-register the GTypes. */
   plugin_module_make_resident(plugin);
 
   /* register */

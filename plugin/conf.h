@@ -1,5 +1,5 @@
 /*
- * config.h - Part of the Geany Markdown plugin
+ * conf.h - Part of the Geany Markdown plugin
  *
  * Copyright 2012 Matthew Brush <mbrush@codebrainz.ca>
  *
@@ -17,8 +17,6 @@
  * along with this program; if not, write to the Free Software
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston,
  * MA 02110-1301, USA.
- *
- *
  */
 
 #ifndef MARKDOWN_CONF_H
@@ -69,14 +67,16 @@ gchar *markdown_config_get_dirname(MarkdownConfig *conf);
 MarkdownConfigViewPos markdown_config_get_view_pos(MarkdownConfig *conf);
 void markdown_config_set_view_pos(MarkdownConfig *conf, MarkdownConfigViewPos view_pos);
 
-/* [render] 段配置：theme(light|dark) / gfm / allow_html / scroll_sync / toc / toc_depth。
- * 缺省（旧配置无 [render] 段或缺键）时返回 def，不报错不崩。 */
+/* [render] keys: theme(light|dark), gfm, allow_html, scroll_sync, toc, toc_depth, zoom.
+ * Missing group/keys (older configs) fall back to the supplied default without errors. */
 gboolean markdown_config_get_bool(MarkdownConfig *conf, const gchar *key, gboolean def);
 gchar *markdown_config_get_str(MarkdownConfig *conf, const gchar *key, const gchar *def);
 void markdown_config_set_bool(MarkdownConfig *conf, const gchar *key, gboolean value);
 void markdown_config_set_str(MarkdownConfig *conf, const gchar *key, const gchar *value);
 gint markdown_config_get_int(MarkdownConfig *conf, const gchar *key, gint def);
 void markdown_config_set_int(MarkdownConfig *conf, const gchar *key, gint value);
+gdouble markdown_config_get_double(MarkdownConfig *conf, const gchar *key, gdouble def);
+void markdown_config_set_double(MarkdownConfig *conf, const gchar *key, gdouble value);
 
 G_END_DECLS
 

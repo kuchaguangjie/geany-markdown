@@ -1,28 +1,29 @@
 #!/usr/bin/env bash
-# geany-markdown 安装/卸载脚本：
-#   编译插件 -> 备份（带时间戳）-> 拷贝 markdown.so -> 同时修改 geany.conf 与 session.conf 的 [plugins] 段。
-# 为什么要同时改 session.conf：Geany 退出时会用内存里的 [plugins] 重写 session.conf，
-# 而下次启动加载插件时 session.conf 会覆盖 geany.conf，只改 geany.conf 容易“装了没生效”。
+# Install or uninstall the geany-markdown Geany plugin:
+# build -> timestamped backups -> copy markdown.so -> update [plugins] in BOTH
+# geany.conf and session.conf.
+# Why session.conf too: on exit Geany rewrites session.conf from in-memory [plugins],
+# and on the next start session.conf's [plugins] overrides geany.conf.
 set -e
 set -u
 
 usage() {
     cat <<'EOF'
-用法: ./install.sh [--prefix DIR] [--uninstall] [--config-dir DIR]
+Usage: ./install.sh [--prefix DIR] [--uninstall] [--config-dir DIR]
 
-  --prefix DIR      安装前缀，默认 $HOME/.local（插件装到 DIR/lib/geany/plugins/markdown.so）
-  --uninstall       卸载插件，并从 geany.conf / session.conf 的 active_plugins 中移除 markdown.so
-  --config-dir DIR  Geany 配置目录（geany.conf 与 session.conf 所在目录），默认遵循 XDG_CONFIG_HOME，
-                    缺省 ~/.config/geany；也可设环境变量 GEANY_CONFIG_DIR
-  -h, --help        显示本帮助
+  --prefix DIR      Install prefix (default: $HOME/.local; plugin goes to DIR/lib/geany/plugins/markdown.so)
+  --uninstall       Remove the plugin and remove markdown.so from active_plugins in both config files
+  --config-dir DIR  Geany config directory containing geany.conf and session.conf.
+                    Defaults to $GEANY_CONFIG_DIR, or $XDG_CONFIG_HOME/geany, or ~/.config/geany.
+  -h, --help        Show this help
 
-特性：
-  * 同时写入 geany.conf 和 session.conf 的 [plugins]：
-      load_plugins=true
-      custom_plugin_path=<PREFIX>/lib/geany/plugins
-      active_plugins=<保留原有插件并追加>markdown.so
-  * 覆盖前为已存在的 markdown.so、geany.conf、session.conf 创建 .bak.YYYYmmddHHMMSS 时间戳备份
-  * 不改真实的其他插件配置；最后提示完全退出并重启 Geany
+What the installer does:
+  * Builds with `make plugin` and compiles translations with `make translations` when msgfmt is available
+  * Backs up existing markdown.so, geany.conf and session.conf with a timestamp suffix (.bak.YYYYmmddHHMMSS)
+  * Writes load_plugins=true, custom_plugin_path and active_plugins into [plugins] of BOTH
+    geany.conf and session.conf (existing active plugins are preserved; markdown.so is added once)
+  * Installs compiled .mo translations into <PREFIX>/share/locale/<lang>/LC_MESSAGES/ when present
+  * Reminds you to fully quit and restart Geany (and warns if a Geany process is currently running)
 EOF
 }
 
@@ -34,7 +35,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --prefix)
             if [ $# -lt 2 ]; then
-                echo "install.sh: --prefix 需要一个目录参数" >&2
+                echo "install.sh: --prefix requires a directory argument" >&2
                 exit 2
             fi
             PREFIX_ARG="$2"
@@ -50,7 +51,7 @@ while [ $# -gt 0 ]; do
             ;;
         --config-dir)
             if [ $# -lt 2 ]; then
-                echo "install.sh: --config-dir 需要一个目录参数" >&2
+                echo "install.sh: --config-dir requires a directory argument" >&2
                 exit 2
             fi
             GEANY_CONF_DIR="$2"
@@ -65,14 +66,14 @@ while [ $# -gt 0 ]; do
             exit 0
             ;;
         *)
-            echo "install.sh: 未知参数 $1" >&2
+            echo "install.sh: unknown option '$1'" >&2
             usage >&2
             exit 2
             ;;
     esac
 done
 
-# 解析安装前缀（支持环境变量 PREFIX，默认 ~/.local）
+# Resolve install prefix (supports environment variable PREFIX, defaults to ~/.local)
 if [ -n "$PREFIX_ARG" ]; then
     PREFIX="$PREFIX_ARG"
 elif [ -n "${PREFIX:-}" ]; then
@@ -86,11 +87,11 @@ case "$PREFIX" in
     "~/"*) PREFIX="$HOME/${PREFIX#~/}" ;;
 esac
 if [ -z "$PREFIX" ] || [ "$PREFIX" = "/" ]; then
-    echo "install.sh: 拒绝使用空或根目录作为 --prefix" >&2
+    echo "install.sh: refusing empty or root directory as --prefix" >&2
     exit 2
 fi
 
-# 解析 Geany 配置目录
+# Resolve Geany config directory
 if [ -z "$GEANY_CONF_DIR" ]; then
     if [ -n "${XDG_CONFIG_HOME:-}" ]; then
         GEANY_CONF_DIR="$XDG_CONFIG_HOME/geany"
@@ -99,8 +100,7 @@ if [ -z "$GEANY_CONF_DIR" ]; then
     fi
 fi
 case "$GEANY_CONF_DIR" in
-    "~")   GEANY_CONF_DIR="$HOME" ;;
-    "~/"*) GEANY_CONF_DIR="$HOME/${GEANY_CONF_DIR#~/}" ;;
+    "~")   GEANY_CONF_DIR="$HOME/${GEANY_CONF_DIR#~/}" ;;
 esac
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -115,7 +115,7 @@ cleanup_tmp() {
 trap cleanup_tmp EXIT
 
 backup_file() {
-    # 存在则备份为 <file>.bak.<时间戳>（已存在同名时间戳备份时不覆盖旧备份）
+    # Back up existing file as <file>.bak.<timestamp> (never overwrite an existing backup).
     local f="$1" bak
     if [ -f "$f" ]; then
         bak="$f.bak.$TS"
@@ -125,13 +125,14 @@ backup_file() {
         if ! cp -p "$f" "$bak" 2>/dev/null; then
             cp "$f" "$bak"
         fi
-        echo "已备份: $f -> $bak"
+        echo "Backed up: $f -> $bak"
     fi
 }
 
-# 用 POSIX awk 更新 INI 文件的 [plugins] 段（不依赖 python，不碰其他段与其他键）
-# mode=install: 写 load_plugins=true / custom_plugin_path=<dir> / active_plugins（保留已有并加 markdown.so）
-# mode=uninstall: 仅把 [plugins] 里 active_plugins 的 markdown.so 项去掉
+# Update the [plugins] section of an INI file using POSIX awk (no python dependency,
+# leaves all other sections and keys untouched).
+# mode=install: set load_plugins=true / custom_plugin_path=<dir> / active_plugins (keep existing + add markdown.so)
+# mode=uninstall: remove markdown.so from active_plugins in [plugins] only.
 update_plugins_section() {
     local f="$1" mode="$2"
     TMPF="$f.gm-tmp.$$"
@@ -228,23 +229,29 @@ update_plugins_section() {
     }
     ' "$f" > "$TMPF"
 
-    # 保留原文件权限写回
+    # Write back through the original file to preserve permissions and inode.
     cat "$TMPF" > "$f"
     rm -f "$TMPF"
     TMPF=""
 }
 
 if [ "$UNINSTALL" -eq 0 ]; then
-    echo "==> 编译插件 (make plugin)"
-    if ! make -C "$SRC_DIR" plugin; then
-        echo "错误: 编译 markdown.so 失败。请确认已安装 pkg-config 及 gtk+-3.0、webkit2gtk-4.1、geany 的开发包。" >&2
+    echo "==> Building plugin (make plugin PREFIX=$PREFIX)"
+    if ! make -C "$SRC_DIR" PREFIX="$PREFIX" plugin; then
+        echo "Error: failed to build markdown.so. Install pkg-config and the development packages for gtk+-3.0, webkit2gtk-4.1 and geany." >&2
         exit 1
+    fi
+
+    # Compile gettext catalogs when gettext tools are available (optional at install time).
+    if command -v msgfmt >/dev/null 2>&1; then
+        make -C "$SRC_DIR" translations || echo "Note: translations build skipped due to an error."
     fi
 
     mkdir -p "$PREFIX/lib/geany/plugins"
     PLUGIN_DIR_ABS="$(cd "$PREFIX/lib/geany/plugins" && pwd)"
+    LOCALEDIR_ABS="$PREFIX/share/locale"
 
-    # 备份已存在的插件二进制与两个配置文件
+    # Back up existing binary and both configuration files before touching them.
     backup_file "$PLUGIN_DIR_ABS/markdown.so"
 
     mkdir -p "$GEANY_CONF_DIR"
@@ -252,28 +259,37 @@ if [ "$UNINSTALL" -eq 0 ]; then
     backup_file "$GEANY_CONF_DIR/geany.conf"
     backup_file "$GEANY_CONF_DIR/session.conf"
 
-    echo "==> 安装 markdown.so 到 $PLUGIN_DIR_ABS/"
+    echo "==> Installing markdown.so to $PLUGIN_DIR_ABS/"
     cp "$SRC_DIR/build/markdown.so" "$PLUGIN_DIR_ABS/markdown.so"
     chmod 755 "$PLUGIN_DIR_ABS/markdown.so"
 
-    echo "==> 同时更新 $GEANY_CONF_DIR/geany.conf 与 session.conf 的 [plugins] 段"
+    # Install compiled .mo catalogs (if built) to <PREFIX>/share/locale matching MARKDOWN_LOCALEDIR.
+    for mo in "$SRC_DIR"/locale/*/LC_MESSAGES/geany-markdown.mo; do
+        [ -f "$mo" ] || continue
+        lang="$(basename "$(dirname "$(dirname "$mo")")")"
+        mkdir -p "$LOCALEDIR_ABS/$lang/LC_MESSAGES"
+        cp "$mo" "$LOCALEDIR_ABS/$lang/LC_MESSAGES/"
+        echo "Installed translation: $LOCALEDIR_ABS/$lang/LC_MESSAGES/geany-markdown.mo"
+    done
+
+    echo "==> Updating [plugins] in both $GEANY_CONF_DIR/geany.conf and session.conf"
     update_plugins_section "$GEANY_CONF_DIR/geany.conf" install
     update_plugins_section "$GEANY_CONF_DIR/session.conf" install
 
+    AP_LINE="$(grep -E '^[[:space:]]*active_plugins[[:space:]]*=' "$GEANY_CONF_DIR/session.conf" | tail -n 1 | sed 's/^[^=]*=[[:space:]]*//')"
     echo ""
-    echo "安装完成！写入两个配置文件的内容（[plugins] 段）："
+    echo "Installation complete. Both config files now contain in [plugins]:"
     echo "  load_plugins=true"
     echo "  custom_plugin_path=$PLUGIN_DIR_ABS"
-    echo "  active_plugins=$(grep -E '^[[:space:]]*active_plugins[[:space:]]*=' "$GEANY_CONF_DIR/session.conf" | tail -n 1 | sed 's/^[^=]*=[[:space:]]*//')"
-    echo "（geany.conf 与 session.conf 均已同步更新。）"
+    echo "  active_plugins=$AP_LINE"
 else
     mkdir -p "$PREFIX/lib/geany/plugins"
     PLUGIN_DIR_ABS="$(cd "$PREFIX/lib/geany/plugins" && pwd)"
 
-    echo "==> 卸载插件"
+    echo "==> Uninstalling plugin"
     backup_file "$PLUGIN_DIR_ABS/markdown.so"
     rm -f "$PLUGIN_DIR_ABS/markdown.so"
-    echo "已删除: $PLUGIN_DIR_ABS/markdown.so"
+    echo "Removed: $PLUGIN_DIR_ABS/markdown.so"
 
     if [ -d "$GEANY_CONF_DIR" ]; then
         for name in geany.conf session.conf; do
@@ -281,7 +297,7 @@ else
             if [ -f "$f" ]; then
                 backup_file "$f"
                 update_plugins_section "$f" uninstall
-                echo "已从 $f 的 active_plugins 移除 markdown.so（custom_plugin_path 保留不动）"
+                echo "Removed markdown.so from active_plugins in $f (custom_plugin_path left unchanged)"
             fi
         done
     fi
@@ -289,11 +305,12 @@ fi
 
 if command -v pgrep >/dev/null 2>&1 && pgrep -x geany >/dev/null 2>&1; then
     echo ""
-    echo "警告: 检测到当前有 Geany 进程正在运行！Geany 退出时可能用内存中的旧 [plugins] 覆盖 session.conf。" >&2
-    echo "请先完全退出 Geany，再重新运行一次本脚本以确保配置不被覆盖。" >&2
+    echo "Warning: a Geany process is currently running! Geany may overwrite session.conf with its in-memory [plugins] on exit." >&2
+    echo "Fully quit Geany first and re-run this script so the configuration is not overwritten." >&2
 fi
 
 echo ""
-echo "提示：请完全退出并重启 Geany（File -> Quit 退出所有 Geany 窗口/进程，而不只是关掉标签页）。"
-echo "重启后可在 工具(Tools) -> 插件管理器(Plugin Manager) 中确认 Markdown 插件已勾选启用，"
-echo "并在侧边栏（或底部消息窗口）看到 'Markdown Preview' 标签页。"
+echo "IMPORTANT: Fully quit and restart Geany (File -> Quit; make sure all Geany processes have exited,"
+echo "not just closed windows or tabs)."
+echo "After restarting, check Tools -> Plugin Manager that 'Markdown' is enabled and look for the"
+echo "'Markdown Preview' tab in the sidebar (or message window)."

@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  core-cli-no-gtk:
+    name: Core / CLI (no GTK installed)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install minimal build and gettext tools (no GTK)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gettext
+      - name: Lint core and CLI
+        run: make lint
+      - name: Build and test core / CLI
+        run: |
+          make
+          make test
+
+  plugin-with-gtk:
+    name: Plugin build (GTK3 / WebKitGTK 4.1 / Geany)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GTK3, WebKitGTK 4.1 and Geany development packages
+        run: |
+          sudo apt-get update
+          sudo add-apt-repository -y universe || true
+          sudo apt-get install -y build-essential pkg-config gettext \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libgeany-dev
+      - name: Lint core, CLI and plugin with -Werror
+        run: make lint
+      - name: Run test suite
+        run: |
+          make
+          make test
+      - name: Build Geany plugin and translations
+        run: |
+          make plugin
+          make translations

@@ -1,5 +1,5 @@
 /*
- * config.c - Part of the Geany Markdown plugin
+ * conf.c - Part of the Geany Markdown plugin
  *
  * Copyright 2012 Matthew Brush <mbrush@codebrainz.ca>
  *
@@ -17,8 +17,6 @@
  * along with this program; if not, write to the Free Software
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston,
  * MA 02110-1301, USA.
- *
- *
  */
 
 #include "config.h"
@@ -28,6 +26,10 @@
 #include "conf.h"
 #include "markdown-gtk-compat.h"
 #include "markdown_render.h"
+
+#ifndef _
+#define _(s) gettext(s)
+#endif
 
 #define FONT_NAME_MAX  256
 #define COLOR_CODE_MAX 8
@@ -50,7 +52,8 @@
   "allow_html=false\n" \
   "scroll_sync=true\n" \
   "toc=true\n" \
-  "toc_depth=3\n"
+  "toc_depth=2\n" \
+  "zoom=1.0\n"
 
 enum
 {
@@ -69,6 +72,7 @@ enum
   PROP_SCROLL_SYNC,
   PROP_TOC,
   PROP_TOC_DEPTH,
+  PROP_ZOOM,
   PROP_LAST
 };
 
@@ -98,20 +102,20 @@ struct _MarkdownConfigPrivate
     GtkWidget *scroll_sync_check;
     GtkWidget *toc_check;
     GtkWidget *toc_depth_spin;
+    GtkWidget *zoom_spin;
   } widgets;
 };
 
 static void markdown_config_finalize(GObject *object);
-
-G_DEFINE_TYPE(MarkdownConfig, markdown_config, G_TYPE_OBJECT)
-
 static void schedule_config_save(MarkdownConfig *conf);
+
+G_DEFINE_TYPE_WITH_PRIVATE(MarkdownConfig, markdown_config, G_TYPE_OBJECT)
 
 static gboolean on_idle_timeout(MarkdownConfig *conf)
 {
   markdown_config_save(conf);
   conf->priv->handle = 0;
-  return FALSE;
+  return G_SOURCE_REMOVE;
 }
 
 static void
@@ -184,7 +188,7 @@ markdown_config_set_property(GObject *obj, guint prop_id, const GValue *value, G
   gboolean save_later = FALSE;
   MarkdownConfig *conf = MARKDOWN_CONFIG(obj);
 
-  /* FIXME: Prevent writing to keyfile until it's ready */
+  /* Do not write to keyfile until initial load has completed. */
   if (!conf->priv->initialized)
     return;
 
@@ -192,7 +196,6 @@ markdown_config_set_property(GObject *obj, guint prop_id, const GValue *value, G
     case PROP_TEMPLATE_FILE:
       g_key_file_set_string(conf->priv->kf, "general", "template",
         g_value_get_string(value) ? g_value_get_string(value) : "");
-      /*markdown_config_load_template_text(conf);*/
       save_later = TRUE;
       break;
     case PROP_FONT_NAME:
@@ -263,6 +266,15 @@ markdown_config_set_property(GObject *obj, guint prop_id, const GValue *value, G
         (gint) g_value_get_uint(value));
       save_later = TRUE;
       break;
+    case PROP_ZOOM:
+    {
+      gdouble z = g_value_get_double(value);
+      if (!(z >= 0.5 && z <= 3.0))
+        z = 1.0;
+      g_key_file_set_double(conf->priv->kf, "render", "zoom", z);
+      save_later = TRUE;
+      break;
+    }
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
       break;
@@ -409,10 +421,18 @@ markdown_config_get_property(GObject *obj, guint prop_id, GValue *value, GParamS
       break;
     case PROP_TOC_DEPTH:
     {
-      gint td = markdown_config_get_int(conf, "toc_depth", 3);
+      gint td = markdown_config_get_int(conf, "toc_depth", 2);
       if (td < 1 || td > 6)
-        td = 3;
+        td = 2;
       g_value_set_uint(value, (guint) td);
+      break;
+    }
+    case PROP_ZOOM:
+    {
+      gdouble z = markdown_config_get_double(conf, "zoom", 1.0);
+      if (!(z >= 0.5 && z <= 3.0))
+        z = 1.0;
+      g_value_set_double(value, z);
       break;
     }
     default:
@@ -443,7 +463,6 @@ markdown_config_class_init(MarkdownConfigClass *klass)
   g_object_class->finalize = markdown_config_finalize;
   g_object_class->set_property = markdown_config_set_property;
   g_object_class->get_property = markdown_config_get_property;
-  g_type_class_add_private((gpointer)klass, sizeof(MarkdownConfigPrivate));
 
   md_props[PROP_TEMPLATE_FILE] = g_param_spec_string("template-file", "TemplateFile",
     "HTML template file for preview", "", G_PARAM_READWRITE);
@@ -475,7 +494,9 @@ markdown_config_class_init(MarkdownConfigClass *klass)
   md_props[PROP_TOC] = g_param_spec_boolean("toc", "ShowTOC",
     "Show table of contents in preview", TRUE, G_PARAM_READWRITE);
   md_props[PROP_TOC_DEPTH] = g_param_spec_uint("toc-depth", "TOCDepth",
-    "Maximum heading level in table of contents (1-6)", 1, 6, 3, G_PARAM_READWRITE);
+    "Maximum heading level in table of contents (1-6)", 1, 6, 2, G_PARAM_READWRITE);
+  md_props[PROP_ZOOM] = g_param_spec_double("zoom", "Zoom",
+    "Preview zoom level (0.5 to 3.0)", 0.5, 3.0, 1.0, G_PARAM_READWRITE);
 
   markdown_install_class_properties(g_object_class, PROP_LAST, md_props);
 }
@@ -490,15 +511,20 @@ markdown_config_finalize(GObject *object)
 
   self = MARKDOWN_CONFIG(object);
 
-  if (self->priv->handle != 0) {
+  if (self->priv->handle > 0) {
     g_source_remove(self->priv->handle);
     self->priv->handle = 0;
     markdown_config_save(self);
   }
 
   g_free(self->priv->tmpl_text);
+  self->priv->tmpl_text = NULL;
   g_free(self->priv->filename);
-  g_key_file_free(self->priv->kf);
+  self->priv->filename = NULL;
+  if (self->priv->kf != NULL) {
+    g_key_file_free(self->priv->kf);
+    self->priv->kf = NULL;
+  }
 
   G_OBJECT_CLASS(markdown_config_parent_class)->finalize (object);
 }
@@ -507,7 +533,7 @@ markdown_config_finalize(GObject *object)
 static void
 markdown_config_init(MarkdownConfig *self)
 {
-  self->priv = G_TYPE_INSTANCE_GET_PRIVATE(self, MARKDOWN_TYPE_CONFIG, MarkdownConfigPrivate);
+  self->priv = markdown_config_get_instance_private(self);
 }
 
 
@@ -525,8 +551,10 @@ markdown_config_new(const gchar *filename)
   if (!g_key_file_load_from_file(conf->priv->kf, conf->priv->filename,
     G_KEY_FILE_KEEP_COMMENTS | G_KEY_FILE_KEEP_TRANSLATIONS, &error))
   {
-    g_warning("Error loading configuration file: %s", error->message);
-    g_error_free(error); error = NULL;
+    if (error) {
+      g_warning("Error loading configuration file: %s", error->message);
+      g_error_free(error); error = NULL;
+    }
   }
 
   conf->priv->initialized = TRUE;
@@ -547,18 +575,18 @@ markdown_config_save(MarkdownConfig *conf)
 
   contents = g_key_file_to_data(conf->priv->kf, &len, &error);
 
-  /*g_debug("Saving: %s\n%s", conf->priv->filename, contents);*/
-
   if (!contents) {
-    g_warning("Error getting config data as string: %s", error->message);
-    g_error_free(error); error = NULL;
+    if (error) {
+      g_warning("Error getting config data as string: %s", error->message);
+      g_error_free(error); error = NULL;
+    }
     return success;
   }
 
   success = g_file_set_contents(conf->priv->filename, contents, len, &error);
   g_free(contents);
 
-  if (!success) {
+  if (!success && error) {
     g_warning("Error writing config data to disk: %s", error->message);
     g_error_free(error); error = NULL;
   }
@@ -605,10 +633,10 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
     guint fnt_size = 0, code_fnt_size = 0;
     const gchar *font_desc;
     MarkdownConfigViewPos view_pos;
-    gint theme_idx;
+    gint theme_idx, toc_depth;
     const gchar *theme_str;
     gboolean gfm_on, allow_html_on, scroll_sync_on, toc_on;
-    gint toc_depth;
+    gdouble zoom_val;
 
     view_pos = pos_sidebar ? MARKDOWN_CONFIG_VIEW_POS_SIDEBAR : MARKDOWN_CONFIG_VIEW_POS_MSGWIN;
 
@@ -643,7 +671,10 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
     toc_on = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(conf->priv->widgets.toc_check));
     toc_depth = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(conf->priv->widgets.toc_depth_spin));
     if (toc_depth < 1 || toc_depth > 6)
-      toc_depth = 3;
+      toc_depth = 2;
+    zoom_val = gtk_spin_button_get_value(GTK_SPIN_BUTTON(conf->priv->widgets.zoom_spin));
+    if (!(zoom_val >= 0.5 && zoom_val <= 3.0))
+      zoom_val = 1.0;
 
     g_object_set(conf,
                  "font-name", fnt,
@@ -660,10 +691,11 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
                  "scroll-sync", scroll_sync_on,
                  "toc", toc_on,
                  "toc-depth", (guint) toc_depth,
+                 "zoom", zoom_val,
                  NULL);
 
-    /* 立即把含 [render] 的配置写回 markdown.conf，避免依赖后续 idle */
-    if (conf->priv->handle != 0) {
+    /* Persist [render] and view changes to markdown.conf immediately. */
+    if (conf->priv->handle > 0) {
       g_source_remove(conf->priv->handle);
       conf->priv->handle = 0;
     }
@@ -682,9 +714,9 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
   GSList *grp = NULL;
   GtkWidget *table, *label, *hbox, *wid;
   gchar *tmpl_file=NULL, *fnt=NULL, *code_fnt=NULL, *bg=NULL, *fg=NULL, *theme_s=NULL;
-  guint view_pos=0, fnt_sz=0, code_fnt_sz=0;
+  guint view_pos=0, fnt_sz=0, code_fnt_sz=0, toc_depth=2;
   gboolean gfm_on=TRUE, allow_html_on=FALSE, scroll_sync_on=TRUE, toc_on=TRUE;
-  guint toc_depth=3;
+  gdouble zoom_val=1.0;
 
   g_object_get(conf,
                "view-pos", &view_pos,
@@ -701,9 +733,10 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
                "scroll-sync", &scroll_sync_on,
                "toc", &toc_on,
                "toc-depth", &toc_depth,
+               "zoom", &zoom_val,
                NULL);
 
-  table = markdown_gtk_table_new(12, 2, FALSE);
+  table = markdown_gtk_table_new(13, 2, FALSE);
   markdown_gtk_table_set_col_spacing(MARKDOWN_GTK_TABLE(table), 6);
   markdown_gtk_table_set_row_spacing(MARKDOWN_GTK_TABLE(table), 6);
 
@@ -711,10 +744,10 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
 
   { /* POSITION OF VIEW */
     label = gtk_label_new(_("Position:"));
-    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 0, 1, GTK_FILL, GTK_FILL);
 
-    hbox = gtk_hbox_new(FALSE, 6);
+    hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 
     wid = gtk_radio_button_new_with_label(grp, _("Sidebar"));
     grp = gtk_radio_button_get_group(GTK_RADIO_BUTTON(wid));
@@ -739,10 +772,10 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
     gchar *font_desc;
 
     label = gtk_label_new(_("Font:"));
-    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 1, 2, GTK_FILL, GTK_FILL);
 
-    font_desc = g_strdup_printf("%s %d", fnt, fnt_sz);
+    font_desc = g_strdup_printf("%s %d", fnt ? fnt : "Serif", fnt_sz);
     wid = gtk_font_button_new_with_font(font_desc);
     conf->priv->widgets.font_button = wid;
     g_free(font_desc);
@@ -756,10 +789,10 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
     gchar *font_desc;
 
     label = gtk_label_new(_("Code Font:"));
-    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 2, 3, GTK_FILL, GTK_FILL);
 
-    font_desc = g_strdup_printf("%s %d", code_fnt, code_fnt_sz);
+    font_desc = g_strdup_printf("%s %d", code_fnt ? code_fnt : "Monospace", code_fnt_sz);
     wid = gtk_font_button_new_with_font(font_desc);
     conf->priv->widgets.code_font_button = wid;
     g_free(font_desc);
@@ -773,7 +806,7 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
     MarkdownColor bgclr;
 
     label = gtk_label_new(_("BG Color:"));
-    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 3, 4, GTK_FILL, GTK_FILL);
 
     markdown_color_parse(bg, &bgclr);
@@ -789,7 +822,7 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
     MarkdownColor fgclr;
 
     label = gtk_label_new(_("FG Color:"));
-    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 4, 5, GTK_FILL, GTK_FILL);
 
     markdown_color_parse(fg, &fgclr);
@@ -803,7 +836,7 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
 
   { /* TEMPLATE FILE */
     label = gtk_label_new(_("Template:"));
-    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 5, 6, GTK_FILL, GTK_FILL);
 
     wid = gtk_file_chooser_button_new(_("Select Template File"),
@@ -820,7 +853,7 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
 
   { /* THEME (light / dark) -> [render] theme */
     label = gtk_label_new(_("Theme:"));
-    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 6, 7, GTK_FILL, GTK_FILL);
 
     wid = gtk_combo_box_text_new();
@@ -835,7 +868,7 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
 
   { /* GFM -> [render] gfm */
     label = gtk_label_new(_("GFM:"));
-    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 7, 8, GTK_FILL, GTK_FILL);
 
     wid = gtk_check_button_new_with_label(_("Enable GFM (tables, tasks, strikethrough, footnotes)"));
@@ -846,7 +879,7 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
 
   { /* ALLOW HTML -> [render] allow_html */
     label = gtk_label_new(_("Allow HTML:"));
-    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 8, 9, GTK_FILL, GTK_FILL);
 
     wid = gtk_check_button_new_with_label(_("Allow raw HTML passthrough"));
@@ -857,7 +890,7 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
 
   { /* SCROLL SYNC -> [render] scroll_sync */
     label = gtk_label_new(_("Scroll Sync:"));
-    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 9, 10, GTK_FILL, GTK_FILL);
 
     wid = gtk_check_button_new_with_label(_("Sync preview scroll position with editor"));
@@ -868,7 +901,7 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
 
   { /* SHOW TOC -> [render] toc */
     label = gtk_label_new(_("Show TOC:"));
-    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 10, 11, GTK_FILL, GTK_FILL);
 
     wid = gtk_check_button_new_with_label(_("Show TOC (table of contents)"));
@@ -877,9 +910,9 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 10, 11, GTK_FILL | GTK_EXPAND, GTK_FILL);
   }
 
-  { /* TOC DEPTH -> [render] toc_depth (1-6) */
+  { /* TOC DEPTH -> [render] toc_depth (1-6, default 2) */
     label = gtk_label_new(_("TOC depth:"));
-    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 11, 12, GTK_FILL, GTK_FILL);
 
     wid = gtk_spin_button_new_with_range(1.0, 6.0, 1.0);
@@ -889,8 +922,20 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 11, 12, GTK_FILL | GTK_EXPAND, GTK_FILL);
   }
 
-  conf->priv->dlg_handle = g_signal_connect_swapped(dialog, "response",
-    G_CALLBACK(on_dialog_response), conf);
+  { /* ZOOM -> [render] zoom (0.5-3.0, default 1.0) */
+    label = gtk_label_new(_("Zoom:"));
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 12, 13, GTK_FILL, GTK_FILL);
+
+    wid = gtk_spin_button_new_with_range(0.5, 3.0, 0.1);
+    gtk_spin_button_set_digits(GTK_SPIN_BUTTON(wid), 1);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(wid), zoom_val);
+    conf->priv->widgets.zoom_spin = wid;
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 12, 13, GTK_FILL | GTK_EXPAND, GTK_FILL);
+  }
+
+  conf->priv->dlg_handle = g_signal_connect_object(dialog, "response",
+    G_CALLBACK(on_dialog_response), conf, G_CONNECT_SWAPPED);
 
   gtk_widget_show_all(table);
 
@@ -936,7 +981,7 @@ markdown_config_get_bool(MarkdownConfig *conf, const gchar *key, gboolean def)
   GError *error = NULL;
   gboolean v;
   g_return_val_if_fail(MARKDOWN_IS_CONFIG(conf), def);
-  if (!conf->priv->kf)
+  if (!conf->priv->kf || !key)
     return def;
   v = g_key_file_get_boolean(conf->priv->kf, "render", key, &error);
   if (error) {
@@ -952,7 +997,7 @@ markdown_config_get_str(MarkdownConfig *conf, const gchar *key, const gchar *def
   GError *error = NULL;
   gchar *v;
   g_return_val_if_fail(MARKDOWN_IS_CONFIG(conf), g_strdup(def));
-  if (!conf->priv->kf)
+  if (!conf->priv->kf || !key)
     return g_strdup(def);
   v = g_key_file_get_string(conf->priv->kf, "render", key, &error);
   if (error) {
@@ -1009,5 +1054,31 @@ markdown_config_set_int(MarkdownConfig *conf, const gchar *key, gint value)
   if (!conf->priv->kf)
     return;
   g_key_file_set_integer(conf->priv->kf, "render", key, value);
+  schedule_config_save(conf);
+}
+
+gdouble
+markdown_config_get_double(MarkdownConfig *conf, const gchar *key, gdouble def)
+{
+  GError *error = NULL;
+  gdouble v;
+  g_return_val_if_fail(MARKDOWN_IS_CONFIG(conf), def);
+  if (!conf->priv->kf || !key)
+    return def;
+  v = g_key_file_get_double(conf->priv->kf, "render", key, &error);
+  if (error) {
+    g_error_free(error);
+    return def;
+  }
+  return v;
+}
+
+void
+markdown_config_set_double(MarkdownConfig *conf, const gchar *key, gdouble value)
+{
+  g_return_if_fail(MARKDOWN_IS_CONFIG(conf) && key != NULL);
+  if (!conf->priv->kf)
+    return;
+  g_key_file_set_double(conf->priv->kf, "render", key, value);
   schedule_config_save(conf);
 }

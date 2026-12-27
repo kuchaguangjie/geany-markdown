@@ -1,6 +1,6 @@
-/* md2html - 命令行渲染器：把 Markdown（stdin 或文件）渲染成 HTML。
+/* md2html - command-line renderer: converts Markdown (stdin or FILE) to HTML.
  *
- * 用法：
+ * Usage:
  *   md2html [--standalone] [--template FILE] [--title TITLE] [--theme light|dark]
  *           [--css FILE] [--toc | --no-toc] [--toc-depth N] [--no-gfm] [--allow-html]
  *           [--no-highlight] [--out FILE] [--watch] [--version] [--help] [FILE]
@@ -55,25 +55,28 @@ static char *read_file(const char *path, size_t *len_out)
 static void usage(FILE *fp)
 {
     fprintf(fp,
-            "用法: md2html [选项] [FILE]\n"
-            "  FILE 省略时读 stdin；默认输出 HTML 片段。\n"
-            "  --standalone           套模板输出完整文档（默认亮色主题）\n"
-            "  --template FILE        自定义模板（占位符 @@markdown@@ @@title@@ @@toc@@ @@css@@ 等）\n"
-            "  --title TITLE          文档标题（HTML 转义；缺省取 front matter 的 title）\n"
-            "  --theme light|dark     内置主题（默认 light，仅 --standalone 生效）\n"
-            "  --css FILE             追加 CSS 文件\n"
-            "  --toc                  输出目录（填入模板 @@toc@@，并替换正文 [TOC] 占位）\n"
-            "  --no-toc               关闭目录（@@toc@@ 置空，正文 [TOC] 也不生成目录；与 --toc 后写者覆盖先写者）\n"
-            "  --toc-depth N          TOC 深度 1-6（默认 3；超过 N 级的标题不进 TOC 但保留 id）\n"
-            "  --no-gfm               只用 CommonMark（关闭表格/任务列表/删除线/自动链接/脚注）\n"
-            "  --allow-html           允许原始 HTML 原样透传（默认转义）\n"
-            "  --no-highlight         关闭代码块着色（保留 language-* class）\n"
-            "  --out FILE             把渲染结果写入 FILE（默认写 stdout）\n"
-            "  --watch                每 500ms 检查输入 mtime，变更时重新渲染（需配合 --out 和 FILE）\n"
-            "  --version / --help     显示版本 / 帮助\n"
+            "Usage: md2html [OPTIONS] [FILE]\n"
+            "  FILE                    Input Markdown file; reads stdin when omitted.\n"
+            "  --standalone            Wrap in template for a full HTML document (default: fragment).\n"
+            "  --template FILE         Custom template (placeholders @@markdown@@ @@title@@ @@toc@@ @@css@@ etc.).\n"
+            "  --title TITLE           Document title (HTML-escaped; default: front matter title).\n"
+            "  --theme light|dark      Built-in theme (default: light; only affects --standalone).\n"
+            "  --css FILE              Append a CSS file after the built-in theme CSS.\n"
+            "  --toc                   Output table of contents (fills @@toc@@ and replaces [TOC]).\n"
+            "  --no-toc                Disable TOC completely (@@toc@@ empty, [TOC] not expanded).\n"
+            "                          Mutually overrides --toc; the last flag given wins.\n"
+            "  --toc-depth N           TOC depth 1-6 (default: 2). Deeper headings still get an id.\n"
+            "  --no-gfm                CommonMark only (disables tables/tasks/strike/autolink/footnotes).\n"
+            "  --allow-html            Pass raw HTML through unchanged (default: sanitized/escaped).\n"
+            "  --no-highlight          Disable code token coloring (keeps language labels and class).\n"
+            "  --out FILE              Write output to FILE instead of stdout.\n"
+            "  --watch                 Poll input mtime every 500ms and re-render on change.\n"
+            "                          Requires --out FILE and an input FILE.\n"
+            "  --version / -h, --help  Show version / this help and exit.\n"
             "\n"
-            "支持 YAML front matter：文档以独立一行 --- 开头且有结束行 --- 时解析\n"
-            "  title（用于 @@title@@ / <title>，HTML 转义）和 toc（true/false），front matter 不进正文。\n");
+            "YAML front matter is parsed when the first line is a standalone --- and a closing\n"
+            "--- (or ...) line exists. Supported keys: title (for @@title@@ / <title>, HTML-escaped)\n"
+            "and toc (boolean). Front matter is never included in the body.\n");
 }
 
 static int render_and_write(const char *input_path, const char *template_path,
@@ -84,7 +87,7 @@ static int render_and_write(const char *input_path, const char *template_path,
     size_t len = 0;
     char *text = input_path ? read_file(input_path, &len) : read_all(stdin, &len);
     if (!text) {
-        fprintf(stderr, "md2html: 读取输入失败: %s\n", input_path ? input_path : "stdin");
+        fprintf(stderr, "md2html: failed to read input: %s\n", input_path ? input_path : "stdin");
         return 1;
     }
 
@@ -93,7 +96,7 @@ static int render_and_write(const char *input_path, const char *template_path,
         size_t tlen = 0;
         tmpl = read_file(template_path, &tlen);
         if (!tmpl) {
-            fprintf(stderr, "md2html: 读取模板失败: %s\n", template_path);
+            fprintf(stderr, "md2html: failed to read template: %s\n", template_path);
             free(text);
             return 1;
         }
@@ -103,7 +106,7 @@ static int render_and_write(const char *input_path, const char *template_path,
         size_t clen = 0;
         css = read_file(css_path, &clen);
         if (!css) {
-            fprintf(stderr, "md2html: 读取 CSS 失败: %s\n", css_path);
+            fprintf(stderr, "md2html: failed to read CSS file: %s\n", css_path);
             free(text);
             free(tmpl);
             return 1;
@@ -117,7 +120,7 @@ static int render_and_write(const char *input_path, const char *template_path,
     free(tmpl);
     free(css);
     if (!html) {
-        fprintf(stderr, "md2html: 渲染失败\n");
+        fprintf(stderr, "md2html: rendering failed\n");
         return 1;
     }
 
@@ -125,7 +128,7 @@ static int render_and_write(const char *input_path, const char *template_path,
     if (out_path) {
         out = fopen(out_path, "wb");
         if (!out) {
-            fprintf(stderr, "md2html: 无法写入输出文件: %s\n", out_path);
+            fprintf(stderr, "md2html: cannot open output file for writing: %s\n", out_path);
             md_render_free(html);
             return 1;
         }
@@ -142,7 +145,7 @@ static int render_and_write(const char *input_path, const char *template_path,
     }
     md_render_free(html);
     if (failed) {
-        fprintf(stderr, "md2html: 写出失败: %s\n", out_path ? out_path : "stdout");
+        fprintf(stderr, "md2html: write error: %s\n", out_path ? out_path : "stdout");
         return 1;
     }
     return 0;
@@ -157,7 +160,7 @@ int main(int argc, char **argv)
     const char *out_path = NULL;
     int standalone = 0;
     int watch = 0;
-    int toc_depth = 3;
+    int toc_depth = 2;
     int theme = MD_THEME_LIGHT;
     unsigned opts = MD_OPT_DEFAULT;
 
@@ -175,7 +178,7 @@ int main(int argc, char **argv)
             else if (strcmp(t, "light") == 0)
                 theme = MD_THEME_LIGHT;
             else {
-                fprintf(stderr, "md2html: --theme 只支持 light|dark\n");
+                fprintf(stderr, "md2html: --theme accepts only light or dark (got '%s')\n", t);
                 return 2;
             }
         } else if (strcmp(argv[i], "--css") == 0 && i + 1 < argc) {
@@ -188,7 +191,7 @@ int main(int argc, char **argv)
             opts |= MD_OPT_NO_TOC;
         } else if (strcmp(argv[i], "--toc-depth") == 0) {
             if (i + 1 >= argc) {
-                fprintf(stderr, "md2html: --toc-depth 需要参数 N（1-6）\n");
+                fprintf(stderr, "md2html: --toc-depth requires an integer N between 1 and 6\n");
                 return 2;
             }
             const char *s = argv[++i];
@@ -196,7 +199,7 @@ int main(int argc, char **argv)
             long v = strtol(s, &end, 10);
             if (s[0] == '\0' || isspace((unsigned char)s[0]) || end == s ||
                 *end != '\0' || v < 1 || v > 6) {
-                fprintf(stderr, "md2html: --toc-depth 必须是 1-6 的整数（收到 '%s'）\n", s);
+                fprintf(stderr, "md2html: --toc-depth must be an integer between 1 and 6 (got '%s')\n", s);
                 return 2;
             }
             toc_depth = (int)v;
@@ -208,7 +211,7 @@ int main(int argc, char **argv)
             opts &= ~MD_OPT_HIGHLIGHT;
         } else if (strcmp(argv[i], "--out") == 0) {
             if (i + 1 >= argc) {
-                fprintf(stderr, "md2html: --out 需要输出文件路径参数\n");
+                fprintf(stderr, "md2html: --out requires an output file path\n");
                 return 2;
             }
             out_path = argv[++i];
@@ -221,13 +224,13 @@ int main(int argc, char **argv)
             usage(stdout);
             return 0;
         } else if (argv[i][0] == '-' && argv[i][1] != '\0') {
-            fprintf(stderr, "md2html: 未知参数 %s\n", argv[i]);
+            fprintf(stderr, "md2html: unknown option '%s'\n", argv[i]);
             usage(stderr);
             return 2;
         } else if (!input_path) {
             input_path = argv[i];
         } else {
-            fprintf(stderr, "md2html: 只能给一个输入文件\n");
+            fprintf(stderr, "md2html: at most one input FILE may be given\n");
             return 2;
         }
     }
@@ -236,11 +239,11 @@ int main(int argc, char **argv)
 
     if (watch) {
         if (!out_path) {
-            fprintf(stderr, "md2html: --watch 需配合 --out FILE 使用\n");
+            fprintf(stderr, "md2html: --watch requires --out FILE\n");
             return 2;
         }
         if (!input_path) {
-            fprintf(stderr, "md2html: --watch 需要输入文件（不支持 stdin）\n");
+            fprintf(stderr, "md2html: --watch requires an input FILE (stdin cannot be watched)\n");
             return 2;
         }
     }
@@ -252,7 +255,7 @@ int main(int argc, char **argv)
     if (!watch)
         return 0;
 
-    /* watch 模式：初次已渲染一次，此后每 500ms 检查 mtime 变更后重渲染 */
+    /* Watch mode: initial render already done above; poll every 500ms for mtime changes. */
     time_t last_sec = 0, last_size = 0;
     long last_nsec = 0;
     struct stat st;
@@ -267,11 +270,11 @@ int main(int argc, char **argv)
     for (;;) {
         struct timespec req = {0, 500L * 1000L * 1000L};
         while (nanosleep(&req, &req) != 0 && errno == EINTR) {
-            /* 被信号打断时睡满剩余时间 */
+            /* Keep sleeping for the remaining interval after signal interruption. */
         }
         struct stat cur;
         if (stat(input_path, &cur) != 0)
-            continue; /* 编辑器原子保存短暂不存在，下轮再试 */
+            continue; /* File temporarily absent during atomic editor save; retry next tick. */
         if (cur.st_mtim.tv_sec != last_sec || cur.st_mtim.tv_nsec != last_nsec ||
             (time_t)cur.st_size != last_size) {
             last_sec = cur.st_mtim.tv_sec;
@@ -279,7 +282,7 @@ int main(int argc, char **argv)
             last_size = (time_t)cur.st_size;
             if (render_and_write(input_path, template_path, css_path, title, opts,
                                  theme, standalone, out_path) != 0) {
-                fprintf(stderr, "md2html: watch 重渲染失败（继续监听）\n");
+                fprintf(stderr, "md2html: watch re-render failed (continuing to watch)\n");
                 fflush(stderr);
             }
         }
