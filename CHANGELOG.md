@@ -1,15 +1,18 @@
 # CHANGELOG
 
-## 0.3.3
+## 0.4.0
 
-- **渲染扩展**：
-  - 代码块高亮新增 8 种语言：`rust`（`rs`）、`java`、`css`、`sql`、`yaml`（`yml`）、`xml`、`diff`（`patch`）、`markdown`（`md`），仍只用 `.tok-kw`/`.tok-str`/`.tok-com` 三类，`--no-highlight` 可关闭。
-  - 标题 slug 边界：纯标点/纯 emoji 标题回退 `section`；重复 slug 依次 `-2`、`-3`（含与字面 `section-2` 冲突）；已有 `id` 的标题不重复加。
-  - TOC 深度：`--toc-depth N`（1–6，默认 3，非法值退出码 2）；超过深度的标题不进 TOC 但仍生成 `id`。
-  - YAML front matter：解析 `title`（HTML 转义，`--title` 优先）与 `toc`（布尔）；front matter 不进正文。
-  - 文件输出与 watch：`--out FILE`、`--watch`（500ms mtime 轮询）；`--help` 补齐。
-- **测试与文档**：金样 12 → 22 个；`run-tests.sh` 覆盖参数/退出码/`--out`/`--watch`/front matter/幂等/旧 API libc 编译；README 与 `docs/ARCHITECTURE.md` 同步。
-- **已知缺口（留给后续）**：插件偏好对话框缺 `[render]` 控件、预览卡死、无滚动同步、预览快捷键被 Geany 截走、无右键菜单、导出与 CLI 不一致、无安装脚本、无英文文档与 gettext、无 lint/CI。
+- **P1 预览防卡死**：`viewer.c` 去掉信号回调中的嵌套主循环（滚动位置恢复改到 `WEBKIT_LOAD_FINISHED` 后的 idle 回调中执行）；`markdown_viewer_set_markdown` 对相同文本与编码不再重复排队；`markdown_viewer_queue_update` 单 idle 合并；`markdown_viewer_update_view` 入口清零 `update_handle` 并返回 `FALSE`，不再 `g_source_remove` 正在运行的自己；`conf` 引用计数、信号与 idle source 在属性切换/`finalize` 中正确清理。
+- **P2 偏好设置界面**：偏好对话框在 Template 之后新增 Theme（light/dark 下拉）、GFM、Allow HTML、Scroll Sync 控件；新增 `theme`/`gfm`/`allow-html`/`scroll-sync` GObject 属性与 `markdown_config_set_bool`/`set_str`；OK/Apply 立即写回 `markdown.conf` 的 `[render]`（`theme`/`gfm`/`allow_html`/`scroll_sync`）。旧配置无 `[render]` 段按默认值（`light`/`true`/`false`/`true`）工作。`viewer.c` 从同样三项读取渲染参数。
+- **P3 滚动同步与保存刷新**：编辑器 `SCN_UPDATEUI`（滚动/光标移动）按首可见行占全文行数比例经 `webkit_web_view_evaluate_javascript` 执行 `window.scrollTo(0, ratio * (document.documentElement.scrollHeight - window.innerHeight))`，idle 节流、比例限幅到 `[0,1]`，拿不到信息安全跳过；`scroll_sync`（默认 `true`）写入 `[render]` 并可在偏好界面开关。连接 `document-save`/`document-save-as`，保存立即刷新预览，编辑防抖保留。
+- **P4 导出 HTML 与 CLI 一致**：导出改为调用 `markdown_viewer_get_export_html()` → `md_render_document_ex`（`template=NULL` 用 core 内置默认模板、`title=NULL` 支持 front matter 标题），与 `md2html --standalone --toc --theme <theme>`（按 `gfm`/`allow_html` 加 `--no-gfm`/`--allow-html`）逐字节一致（含 `@@toc@@` 与正文 `[TOC]` 替换）；导出对话框默认文件名 `<源文件基名>.html`；默认生成的 `template.html` 与 core 内置默认模板相同（新增 `md_default_template()`）。
+- **P5 渲染扩展**：
+  - 代码块高亮新增 8 种语言：`rust`（`rs`）、`java`、`css`、`sql`（大小写不敏感关键字、`--` 与块注释）、`yaml`（`yml`）、`xml`、`diff`（`patch`）、`markdown`（`md`），仍只用 `.tok-kw`/`.tok-str`/`.tok-com` 三类，`--no-highlight` 可关闭。
+  - 标题 slug 边界：纯标点（含中文/全角标点）/纯 emoji 标题回退 `section`；重复 slug 依次 `-2`、`-3`，全局去重覆盖与字面 `section-2`/`section` 冲突；已有 `id` 属性的标题不重复加 `id` 并保持原标签、TOC 链接到已有 `id`；slug/TOC 链接改用动态缓冲，消除超长标题截断及去重死循环隐患。
+  - TOC 深度：`--toc-depth N`（1–6，默认 3，非法值退出码 2）；超出深度的标题不进 TOC 但仍生成 `id`；core 通过 `MD_OPT_TOC_DEPTH(n)` 宏编码在 `opts` 中，旧 API 签名不变。
+  - YAML front matter：文档以独立 `---` 开头且有结束行 `---`（或 `...`）时解析 `title`（`@@title@@`/`<title>`，HTML 转义，`--title` 优先）与 `toc`（布尔，覆盖 `MD_OPT_TOC`），front matter 不进正文；未闭合或无 front matter 行为不变。
+  - 文件输出与 watch：新增 `--out FILE`（写文件，内容同 stdout 模式）与 `--watch`（配合 `--out` 和输入文件，首次立即渲染，每 500ms 检查 mtime 变更后重渲染）；`--help` 补齐全部参数说明；`MD2HTML_VERSION` 更新为 `0.4.0`。
+- **P6 测试与文档**：金样用例从 12 增至 22（新增 10 个，`tests/cases/13-*` 至 `22-*`）；`run-tests.sh` 覆盖 P5 全部边界、`--out`/`--watch` 实测、幂等性、旧 API 纯 libc 编译运行、插件源码不变量检查；`make test` 达 `pass=203 fail=0`；同步 `README.md`（参数/配置表）与 `docs/ARCHITECTURE.md`（管线与已知缺口）。
 
 ## 0.3.0（本地自用版）
 

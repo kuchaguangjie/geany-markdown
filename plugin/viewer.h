@@ -56,7 +56,11 @@ GtkWidget *markdown_viewer_new(MarkdownConfig *conf);
 void markdown_viewer_set_markdown(MarkdownViewer *self, const gchar *text,
   const gchar *encoding);
 void markdown_viewer_queue_update(MarkdownViewer *self);
+gboolean markdown_viewer_update_view(MarkdownViewer *self);
+void markdown_viewer_update_now(MarkdownViewer *self);
 gchar *markdown_viewer_get_html(MarkdownViewer *self);
+gchar *markdown_viewer_get_export_html(MarkdownViewer *self);
+void markdown_viewer_sync_scroll(MarkdownViewer *self, gdouble ratio);
 
 G_END_DECLS
 

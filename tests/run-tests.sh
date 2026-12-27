@@ -306,5 +306,55 @@ else
     cat "$TMPD/cc.log"
 fi
 
+# --- P1–P4 插件源码不变量检查（无 GTK 环境下静态验证） ---
+# P1: 无嵌套主循环；update_view 结束时 update_handle == 0 且不自杀式 remove；set_markdown 同文本去重
+if grep -q 'gtk_main_iteration' plugin/*.c; then bad "P1: gtk_main_iteration still used in plugin/*.c"; else ok; fi
+if grep -q 'gtk_events_pending' plugin/*.c; then bad "P1: gtk_events_pending loop still used in plugin/*.c"; else ok; fi
+upd_fn=$(awk '/^markdown_viewer_update_view\(MarkdownViewer \*self\)/,/^}/' plugin/viewer.c)
+has   p1-upd-handle-zero "$upd_fn" 'self->priv->update_handle = 0'
+hasnt p1-upd-no-self-rem "$upd_fn" 'g_source_remove(self->priv->update_handle)'
+setmd_fn=$(awk '/^markdown_viewer_set_markdown\(MarkdownViewer \*self/,/^}/' plugin/viewer.c)
+has   p1-setmd-dedup     "$setmd_fn" 'strcmp(self->priv->text->str, new_text) == 0'
+has   p1-scroll-idle     "$(tr -s ' \t\n' ' ' < plugin/viewer.c)" 'g_idle_add(restore_scroll_idle'
+
+# P2: conf.c 对话框写入 [render]，viewer.c 从同三项读取
+conf_src=$(tr -s ' \t\n' ' ' < plugin/conf.c)
+has   p2-conf-theme-key   "$conf_src" '"render", "theme"'
+has   p2-conf-gfm-key     "$conf_src" '"render", "gfm"'
+has   p2-conf-html-key    "$conf_src" '"render", "allow_html"'
+has   p2-conf-combo       "$conf_src" 'gtk_combo_box_text_new'
+has   p2-conf-gfm-wid     "$conf_src" 'widgets.gfm_check'
+has   p2-conf-html-wid    "$conf_src" 'widgets.allow_html_check'
+has   p2-dialog-set-theme "$conf_src" '"theme", theme_str'
+has   p2-dialog-set-gfm   "$conf_src" '"gfm", gfm_on'
+has   p2-dialog-set-html  "$conf_src" '"allow-html", allow_html_on'
+viewer_src=$(tr -s ' \t\n' ' ' < plugin/viewer.c)
+has   p2-viewer-use-gfm   "$viewer_src" 'markdown_config_get_bool(self->priv->conf, "gfm", TRUE)'
+has   p2-viewer-use-html  "$viewer_src" 'markdown_config_get_bool(self->priv->conf, "allow_html", FALSE)'
+has   p2-viewer-use-theme "$viewer_src" 'markdown_config_get_str(self->priv->conf, "theme", "light")'
+
+# P3: 滚动同步与保存刷新
+plugin_src=$(tr -s ' \t\n' ' ' < plugin/plugin.c)
+has   p3-scroll-js-api    "$viewer_src" 'webkit_web_view_evaluate_javascript'
+has   p3-scroll-js-expr   "$viewer_src" 'window.scrollTo(0, ratio * (document.documentElement.scrollHeight - window.innerHeight))'
+has   p3-scroll-sync-cfg  "$conf_src" '"scroll-sync", "ScrollSync"'
+has   p3-scroll-sync-key  "$conf_src" '"render", "scroll_sync"'
+has   p3-scroll-def-true  "$conf_src" 'scroll_sync=true'
+has   p3-scroll-read-use  "$plugin_src" 'markdown_config_get_bool(conf, "scroll_sync", TRUE)'
+has   p3-editor-firstline "$plugin_src" 'SCI_GETFIRSTVISIBLELINE'
+has   p3-editor-totlines  "$plugin_src" 'SCI_GETLINECOUNT'
+has   p3-save-signal      "$plugin_src" '"document-save"'
+has   p3-save-now         "$plugin_src" 'markdown_viewer_update_now(viewer)'
+
+# P4: 导出与 md2html --standalone 共用 md_render_document_ex，默认文件名 <源文件基名>.html
+has   p4-export-doc-ex    "$viewer_src" 'md_render_document_ex'
+exp_fn=$(awk '/markdown_viewer_get_export_html\(MarkdownViewer \*self\)/,/^}/' plugin/viewer.c)
+has   p4-export-fn-shared "$exp_fn" 'md_render_document_ex'
+has   p4-export-fn-css    "$exp_fn" 'NULL, NULL, opts, theme, NULL'
+has   p4-plugin-export    "$plugin_src" 'markdown_viewer_get_export_html(viewer)'
+has   p4-default-basename "$plugin_src" 'g_path_get_basename'
+has   p4-default-ext      "$plugin_src" 'g_strconcat(base, ".html", NULL)'
+has   p4-default-ch-name  "$plugin_src" 'gtk_file_chooser_set_current_name'
+
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

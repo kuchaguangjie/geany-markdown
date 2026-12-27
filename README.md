@@ -20,7 +20,7 @@ Makefile       all / test / plugin / clean
 
 ```bash
 make            # bin/md2html
-make test       # 当前 pass=168 fail=0（验收要求 pass ≥ 60、fail=0）
+make test       # 当前 pass=203 fail=0（验收要求 pass ≥ 60、fail=0）
 make plugin     # build/markdown.so（有 gtk3/webkit2gtk-4.1/geany 开发包时）
 bin/md2html --toc --standalone --theme dark tests/cases/10-toc.md
 ```
@@ -108,24 +108,28 @@ bin/md2html --watch --out /tmp/live.html README.md    # 前台监听，修改 RE
 | `[view]` | `font_name` / `code_font_name` | 字体名 | `Serif` / `Monospace` | 正文 / 代码字体 |
 | `[view]` | `font_point_size` / `code_font_point_size` | 整数磅值 | `12` | 正文 / 代码字号 |
 | `[view]` | `bg_color` / `fg_color` | 颜色 `#rrggbb` | `#ffffff` / `#000000` | 预览背景 / 文字色（预览模板替换） |
-| `[render]` | `theme` | `light` 或 `dark` | `light` | 预览主题（非法值按 `light`） |
+| `[render]` | `theme` | `light` 或 `dark` | `light` | 预览与导出主题（非法值按 `light`） |
 | `[render]` | `gfm` | `true` / `false` | `true` | 是否开启 GFM 扩展 |
 | `[render]` | `allow_html` | `true` / `false` | `false` | 是否放行原始 HTML（`false` 时清洗转义） |
+| `[render]` | `scroll_sync` | `true` / `false` | `true` | 编辑器滚动/光标移动时按比例同步预览滚动位置 |
 
-**偏好对话框**（Plugin Preferences）：目前只有 Position / Font / Code Font / BG Color / FG Color / Template；`[render]` 段的 `theme`/`gfm`/`allow_html` 只能手改 `markdown.conf`，对话框里没有对应控件。
+**偏好对话框**（Plugin Preferences）：在 Position / Font / Code Font / BG Color / FG Color / Template 之后新增：
+Theme（`light`/`dark` 下拉框）、GFM（复选框）、Allow HTML（复选框）、Scroll Sync（复选框）。
+点 OK / Apply 时通过 GObject 属性写入 keyfile 的 `[render]` 段并**立即保存**到 `markdown.conf`；`viewer.c` 从同样的 `markdown_config_get_bool/get_str` 读取 `theme`/`gfm`/`allow_html`，`scroll_sync` 由 `plugin.c` 读取，读、写、用三处键名与默认值完全一致。
 
-**插件运行行为（现状与已知缺口）**：
+**插件运行行为**：
 
-- 渲染选项从 `markdown.conf` 的 `[render]` 读取（`theme`/`gfm`/`allow_html`），无对应偏好控件。
-- 预览刷新在部分文档/时序下会卡住：信号回调里仍有嵌套主循环（`gtk_main_iteration`/`gtk_events_pending`），长文档或含表格/TOC 的文档上可能出现 CPU 占满、预览不刷新。
-- 没有编辑器→预览滚动同步，也没有「保存即刷新」的专门信号。
-- 预览里 `Ctrl+C`/`Ctrl+A` 等快捷键在 Geany 主窗口下不生效（被主窗口 accelerator 截走），右键菜单与选中复制未实现。
-- Tools 菜单有 `Export Markdown as HTML...`，但用的是插件自身模板/选项，与 `md2html --standalone` 输出不保证一致。
+- **预览不卡死**：`viewer.c` 不再在信号回调中跑嵌套主循环；WebKit 加载完成后的滚动位置恢复放到 `g_idle_add` 中执行；`markdown_viewer_set_markdown` 对相同文本与编码直接返回不排队；`markdown_viewer_queue_update` 最多只保留一个 idle source；`markdown_viewer_update_view` 在入口清零 `update_handle` 并返回 `FALSE`，不手动移除正在运行的 idle source；所有 idle 句柄在 `finalize` 中清理。编辑时保留 idle 合并防抖。
+- **滚动同步**：`editor-notify` 收到 `SCN_UPDATEUI`（滚动或光标变化）时按 idle 节流合并，读取 `SCI_GETFIRSTVISIBLELINE`（经 `SCI_DOCLINEFROMVISIBLE` 换算）与 `SCI_GETLINECOUNT` 计算比例 `ratio`（限制在 `[0,1]`），调用 `webkit_web_view_evaluate_javascript` 执行 `window.scrollTo(0, ratio * (document.documentElement.scrollHeight - window.innerHeight))`；信息缺失或 `scroll_sync=false` 或预览隐藏时静默跳过。
+- **保存即刷新**：连接 Geany `document-save` 与 `document-save-as` 信号，保存时同步取消 pending idle 并立即刷新预览（编辑防抖不受影响）。
+- **导出 HTML**：Tools 菜单 `Export Markdown as HTML...` 走 `markdown_viewer_get_export_html()` → core 的 `md_render_document_ex(text, len, NULL, NULL, opts, theme, NULL)`。因为模板参数为 `NULL`（即内置 `DEFAULT_TEMPLATE`）、`title` 为 `NULL`（front matter `title` 生效）、`opts` 与 `theme` 与预览同源，导出结果与
+  `md2html --standalone --toc --theme <theme>`（当 `gfm=false` 加 `--no-gfm`，当 `allow_html=true` 加 `--allow-html`）**逐字节一致**（含 `<title>`、`@@toc@@` 和正文 `[TOC]` 替换、GFM/清洗/着色）。
+  导出对话框默认文件名为 `<源文件基名>.html`（源文件名去掉最后一个扩展名后加 `.html`，如 `notes.v1.md` → `notes.v1.html`，未保存文档回退 `untitled.html`）。
 
 ## 测试约定
 
 - `tests/cases/<name>.md` 与同名 `.html`（当前输出的金样，共 22 个用例：原有 12 个 + 新增 10 个覆盖 8 种新语言、slug 边界/冲突、默认 TOC 深度、front matter 正常/未闭合/`toc:false`）；改渲染行为要一起更新金样，不删旧用例、不改弱断言
-- `tests/run-tests.sh` 末尾打印 `pass=N fail=M`（要求 `pass ≥ 60`、`fail=0`），全过返回 0；除金样外还覆盖各 CLI 参数与退出码、`--watch` 实测、`--out` 实测、front matter 转义、TOC 深度边界、幂等检查、旧 API 纯 libc 链接测试
+- `tests/run-tests.sh` 末尾打印 `pass=N fail=M`（要求 `pass ≥ 60`、`fail=0`），全过返回 0；除金样外还覆盖各 CLI 参数与退出码、`--watch` 实测、`--out` 实测、front matter 转义、TOC 深度边界、幂等检查、旧 API 纯 libc 链接测试、插件源码不变量检查
 
 ## 来源与许可
 

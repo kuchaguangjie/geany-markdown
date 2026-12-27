@@ -27,6 +27,7 @@
 #include <geanyplugin.h>
 #include "conf.h"
 #include "markdown-gtk-compat.h"
+#include "markdown_render.h"
 
 #define FONT_NAME_MAX  256
 #define COLOR_CODE_MAX 8
@@ -41,28 +42,13 @@
   "font_point_size=12\n" \
   "code_font_point_size=12\n" \
   "bg_color=#fff\n" \
-  "fg_color=#000\n"
-
-#define MARKDOWN_HTML_TEMPLATE \
-  "<html>\n" \
-  "  <head>\n" \
-  "    <style type=\"text/css\">\n" \
-  "      body {\n" \
-  "        font-family: @@font_name@@;\n" \
-  "        font-size: @@font_point_size@@pt;\n" \
-  "        background-color: @@bg_color@@;\n" \
-  "        color: @@fg_color@@;\n" \
-  "      }\n" \
-  "      code {\n" \
-  "        font-family: @@code_font_name@@;\n" \
-  "        font-size: @@code_font_point_size@@pt;\n" \
-  "      }\n" \
-  "    </style>\n" \
-  "  </head>\n" \
-  "  <body>\n" \
-  "    @@markdown@@\n" \
-  "  </body>\n" \
-  "</html>\n"
+  "fg_color=#000\n" \
+  "\n" \
+  "[render]\n" \
+  "theme=light\n" \
+  "gfm=true\n" \
+  "allow_html=false\n" \
+  "scroll_sync=true\n"
 
 enum
 {
@@ -75,6 +61,10 @@ enum
   PROP_BG_COLOR,
   PROP_FG_COLOR,
   PROP_VIEW_POS,
+  PROP_THEME,
+  PROP_GFM,
+  PROP_ALLOW_HTML,
+  PROP_SCROLL_SYNC,
   PROP_LAST
 };
 
@@ -98,6 +88,10 @@ struct _MarkdownConfigPrivate
     GtkWidget *bg_color_button;
     GtkWidget *fg_color_button;
     GtkWidget *tmpl_file_button;
+    GtkWidget *theme_combo;
+    GtkWidget *gfm_check;
+    GtkWidget *allow_html_check;
+    GtkWidget *scroll_sync_check;
   } widgets;
 };
 
@@ -105,11 +99,21 @@ static void markdown_config_finalize(GObject *object);
 
 G_DEFINE_TYPE(MarkdownConfig, markdown_config, G_TYPE_OBJECT)
 
+static void schedule_config_save(MarkdownConfig *conf);
+
 static gboolean on_idle_timeout(MarkdownConfig *conf)
 {
   markdown_config_save(conf);
   conf->priv->handle = 0;
   return FALSE;
+}
+
+static void
+schedule_config_save(MarkdownConfig *conf)
+{
+  if (conf->priv->initialized && conf->priv->handle == 0) {
+    conf->priv->handle = g_idle_add((GSourceFunc) on_idle_timeout, conf);
+  }
 }
 
 static void
@@ -133,7 +137,7 @@ init_conf_file(MarkdownConfig *conf)
   def_tmpl = g_build_filename(dirn, "template.html", NULL);
 
   if (!g_file_test(def_tmpl, G_FILE_TEST_EXISTS)) {
-    if (!g_file_set_contents(def_tmpl, MARKDOWN_HTML_TEMPLATE, -1, &error)) {
+    if (!g_file_set_contents(def_tmpl, md_default_template(), -1, &error)) {
       g_warning("Unable to write default template file: %s", error->message);
       g_error_free(error); error = NULL;
     }
@@ -155,12 +159,17 @@ markdown_config_load_template_text(MarkdownConfig *conf)
   conf->priv->tmpl_text = NULL;
   conf->priv->tmpl_text_len = 0;
 
-  if (!g_file_get_contents(tmpl_file, &(conf->priv->tmpl_text),
-      &(conf->priv->tmpl_text_len), &error))
+  if (tmpl_file != NULL && tmpl_file[0] != '\0' &&
+      !g_file_get_contents(tmpl_file, &(conf->priv->tmpl_text),
+        &(conf->priv->tmpl_text_len), &error))
   {
-    g_warning("Error reading template file: %s", error->message);
-    g_error_free(error); error = NULL;
+    if (error) {
+      g_warning("Error reading template file: %s", error->message);
+      g_error_free(error); error = NULL;
+    }
   }
+
+  g_free(tmpl_file);
 }
 
 static void
@@ -176,18 +185,18 @@ markdown_config_set_property(GObject *obj, guint prop_id, const GValue *value, G
   switch (prop_id) {
     case PROP_TEMPLATE_FILE:
       g_key_file_set_string(conf->priv->kf, "general", "template",
-        g_value_get_string(value));
+        g_value_get_string(value) ? g_value_get_string(value) : "");
       /*markdown_config_load_template_text(conf);*/
       save_later = TRUE;
       break;
     case PROP_FONT_NAME:
       g_key_file_set_string(conf->priv->kf, "view", "font_name",
-        g_value_get_string(value));
+        g_value_get_string(value) ? g_value_get_string(value) : "");
       save_later = TRUE;
       break;
     case PROP_CODE_FONT_NAME:
       g_key_file_set_string(conf->priv->kf, "view", "code_font_name",
-        g_value_get_string(value));
+        g_value_get_string(value) ? g_value_get_string(value) : "");
       save_later = TRUE;
       break;
     case PROP_FONT_POINT_SIZE:
@@ -202,12 +211,12 @@ markdown_config_set_property(GObject *obj, guint prop_id, const GValue *value, G
       break;
     case PROP_BG_COLOR:
       g_key_file_set_string(conf->priv->kf, "view", "bg_color",
-        g_value_get_string(value));
+        g_value_get_string(value) ? g_value_get_string(value) : "");
       save_later = TRUE;
       break;
     case PROP_FG_COLOR:
       g_key_file_set_string(conf->priv->kf, "view", "fg_color",
-        g_value_get_string(value));
+        g_value_get_string(value) ? g_value_get_string(value) : "");
       save_later = TRUE;
       break;
     case PROP_VIEW_POS:
@@ -215,13 +224,36 @@ markdown_config_set_property(GObject *obj, guint prop_id, const GValue *value, G
         (gint) g_value_get_uint(value));
       save_later = TRUE;
       break;
+    case PROP_THEME:
+    {
+      const gchar *t = g_value_get_string(value);
+      g_key_file_set_string(conf->priv->kf, "render", "theme",
+        (t && strcmp(t, "dark") == 0) ? "dark" : "light");
+      save_later = TRUE;
+      break;
+    }
+    case PROP_GFM:
+      g_key_file_set_boolean(conf->priv->kf, "render", "gfm",
+        g_value_get_boolean(value) ? TRUE : FALSE);
+      save_later = TRUE;
+      break;
+    case PROP_ALLOW_HTML:
+      g_key_file_set_boolean(conf->priv->kf, "render", "allow_html",
+        g_value_get_boolean(value) ? TRUE : FALSE);
+      save_later = TRUE;
+      break;
+    case PROP_SCROLL_SYNC:
+      g_key_file_set_boolean(conf->priv->kf, "render", "scroll_sync",
+        g_value_get_boolean(value) ? TRUE : FALSE);
+      save_later = TRUE;
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
       break;
   }
 
-  if (save_later && conf->priv->handle == 0) {
-    conf->priv->handle = g_idle_add((GSourceFunc) on_idle_timeout, conf);
+  if (save_later) {
+    schedule_config_save(conf);
   }
 }
 
@@ -234,8 +266,10 @@ markdown_config_get_string_key(MarkdownConfig *conf, const gchar *group,
 
   out_str = g_key_file_get_string(conf->priv->kf, group, key, &error);
   if (!out_str) {
-    g_debug("Config read failed: %s", error->message);
-    g_error_free(error); error = NULL;
+    if (error) {
+      g_debug("Config read failed: %s", error->message);
+      g_error_free(error); error = NULL;
+    }
     out_str = g_strdup(default_value);
   }
 
@@ -334,6 +368,26 @@ markdown_config_get_property(GObject *obj, guint prop_id, GValue *value, GParamS
       g_value_set_uint(value, view_pos);
       break;
     }
+    case PROP_THEME:
+    {
+      gchar *t = markdown_config_get_str(conf, "theme", "light");
+      if (g_strcmp0(t, "dark") != 0) {
+        g_free(t);
+        t = g_strdup("light");
+      }
+      g_value_set_string(value, t);
+      g_free(t);
+      break;
+    }
+    case PROP_GFM:
+      g_value_set_boolean(value, markdown_config_get_bool(conf, "gfm", TRUE));
+      break;
+    case PROP_ALLOW_HTML:
+      g_value_set_boolean(value, markdown_config_get_bool(conf, "allow_html", FALSE));
+      break;
+    case PROP_SCROLL_SYNC:
+      g_value_set_boolean(value, markdown_config_get_bool(conf, "scroll_sync", TRUE));
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
       break;
@@ -383,6 +437,14 @@ markdown_config_class_init(MarkdownConfigClass *klass)
     "Notebook where the view will be positioned", 0,
     MARKDOWN_CONFIG_VIEW_POS_MAX-1, (guint) MARKDOWN_CONFIG_VIEW_POS_SIDEBAR,
     G_PARAM_READWRITE);
+  md_props[PROP_THEME] = g_param_spec_string("theme", "Theme",
+    "Color theme of preview (light or dark)", "light", G_PARAM_READWRITE);
+  md_props[PROP_GFM] = g_param_spec_boolean("gfm", "GFM",
+    "Enable GitHub Flavored Markdown extensions", TRUE, G_PARAM_READWRITE);
+  md_props[PROP_ALLOW_HTML] = g_param_spec_boolean("allow-html", "AllowHTML",
+    "Allow raw HTML passthrough in Markdown", FALSE, G_PARAM_READWRITE);
+  md_props[PROP_SCROLL_SYNC] = g_param_spec_boolean("scroll-sync", "ScrollSync",
+    "Sync preview scroll position with editor", TRUE, G_PARAM_READWRITE);
 
   markdown_install_class_properties(g_object_class, PROP_LAST, md_props);
 }
@@ -399,9 +461,11 @@ markdown_config_finalize(GObject *object)
 
   if (self->priv->handle != 0) {
     g_source_remove(self->priv->handle);
+    self->priv->handle = 0;
     markdown_config_save(self);
   }
 
+  g_free(self->priv->tmpl_text);
   g_free(self->priv->filename);
   g_key_file_free(self->priv->kf);
 
@@ -446,6 +510,9 @@ markdown_config_save(MarkdownConfig *conf)
   gsize len;
   gboolean success = FALSE;
   GError *error = NULL;
+
+  if (!MARKDOWN_IS_CONFIG(conf) || !conf->priv->kf || !conf->priv->filename)
+    return FALSE;
 
   contents = g_key_file_to_data(conf->priv->kf, &len, &error);
 
@@ -498,6 +565,7 @@ get_font_info(const gchar *font_desc, gchar **font_name, guint *font_size)
 static void
 on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
 {
+  (void) dialog;
   if (response_id == GTK_RESPONSE_APPLY || response_id == GTK_RESPONSE_OK) {
     GtkWidget *wid = conf->priv->widgets.pos_sb_radio;
     gboolean pos_sidebar = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(wid));
@@ -506,6 +574,9 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
     guint fnt_size = 0, code_fnt_size = 0;
     const gchar *font_desc;
     MarkdownConfigViewPos view_pos;
+    gint theme_idx;
+    const gchar *theme_str;
+    gboolean gfm_on, allow_html_on, scroll_sync_on;
 
     view_pos = pos_sidebar ? MARKDOWN_CONFIG_VIEW_POS_SIDEBAR : MARKDOWN_CONFIG_VIEW_POS_MSGWIN;
 
@@ -513,12 +584,30 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
     fg_color = color_button_get_color(GTK_COLOR_BUTTON(conf->priv->widgets.fg_color_button));
 
     font_desc = gtk_font_button_get_font_name(GTK_FONT_BUTTON(conf->priv->widgets.font_button));
-    get_font_info(font_desc, &fnt, &fnt_size);
+    if (!font_desc)
+      fnt_size = 12;
+    get_font_info(font_desc ? font_desc : "Serif 12", &fnt, &fnt_size);
+    if (!fnt) {
+      fnt = g_strdup("Serif");
+      fnt_size = 12;
+    }
 
     font_desc = gtk_font_button_get_font_name(GTK_FONT_BUTTON(conf->priv->widgets.code_font_button));
-    get_font_info(font_desc, &code_fnt, &code_fnt_size);
+    if (!font_desc)
+      code_fnt_size = 12;
+    get_font_info(font_desc ? font_desc : "Monospace 12", &code_fnt, &code_fnt_size);
+    if (!code_fnt) {
+      code_fnt = g_strdup("Monospace");
+      code_fnt_size = 12;
+    }
 
     tmpl_file = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(conf->priv->widgets.tmpl_file_button));
+
+    theme_idx = gtk_combo_box_get_active(GTK_COMBO_BOX(conf->priv->widgets.theme_combo));
+    theme_str = (theme_idx == 1) ? "dark" : "light";
+    gfm_on = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(conf->priv->widgets.gfm_check));
+    allow_html_on = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(conf->priv->widgets.allow_html_check));
+    scroll_sync_on = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(conf->priv->widgets.scroll_sync_check));
 
     g_object_set(conf,
                  "font-name", fnt,
@@ -528,8 +617,19 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
                  "view-pos", view_pos,
                  "bg-color", bg_color,
                  "fg-color", fg_color,
-                 "template-file", tmpl_file,
+                 "template-file", tmpl_file ? tmpl_file : "",
+                 "theme", theme_str,
+                 "gfm", gfm_on,
+                 "allow-html", allow_html_on,
+                 "scroll-sync", scroll_sync_on,
                  NULL);
+
+    /* 立即把含 [render] 的配置写回 markdown.conf，避免依赖后续 idle */
+    if (conf->priv->handle != 0) {
+      g_source_remove(conf->priv->handle);
+      conf->priv->handle = 0;
+    }
+    markdown_config_save(conf);
 
     g_free(fnt);
     g_free(code_fnt);
@@ -543,8 +643,9 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
 {
   GSList *grp = NULL;
   GtkWidget *table, *label, *hbox, *wid;
-  gchar *tmpl_file=NULL, *fnt=NULL, *code_fnt=NULL, *bg=NULL, *fg=NULL;
+  gchar *tmpl_file=NULL, *fnt=NULL, *code_fnt=NULL, *bg=NULL, *fg=NULL, *theme_s=NULL;
   guint view_pos=0, fnt_sz=0, code_fnt_sz=0;
+  gboolean gfm_on=TRUE, allow_html_on=FALSE, scroll_sync_on=TRUE;
 
   g_object_get(conf,
                "view-pos", &view_pos,
@@ -555,9 +656,13 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
                "bg-color", &bg,
                "fg-color", &fg,
                "template-file", &tmpl_file,
+               "theme", &theme_s,
+               "gfm", &gfm_on,
+               "allow-html", &allow_html_on,
+               "scroll-sync", &scroll_sync_on,
                NULL);
 
-  table = markdown_gtk_table_new(6, 2, FALSE);
+  table = markdown_gtk_table_new(10, 2, FALSE);
   markdown_gtk_table_set_col_spacing(MARKDOWN_GTK_TABLE(table), 6);
   markdown_gtk_table_set_row_spacing(MARKDOWN_GTK_TABLE(table), 6);
 
@@ -672,6 +777,54 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
     g_free(tmpl_file);
   }
 
+  { /* THEME (light / dark) -> [render] theme */
+    label = gtk_label_new(_("Theme:"));
+    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 6, 7, GTK_FILL, GTK_FILL);
+
+    wid = gtk_combo_box_text_new();
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(wid), "light");
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(wid), "dark");
+    gtk_combo_box_set_active(GTK_COMBO_BOX(wid), g_strcmp0(theme_s, "dark") == 0 ? 1 : 0);
+    conf->priv->widgets.theme_combo = wid;
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 6, 7, GTK_FILL | GTK_EXPAND, GTK_FILL);
+
+    g_free(theme_s);
+  }
+
+  { /* GFM -> [render] gfm */
+    label = gtk_label_new(_("GFM:"));
+    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 7, 8, GTK_FILL, GTK_FILL);
+
+    wid = gtk_check_button_new_with_label(_("Enable GFM (tables, tasks, strikethrough, footnotes)"));
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(wid), gfm_on);
+    conf->priv->widgets.gfm_check = wid;
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 7, 8, GTK_FILL | GTK_EXPAND, GTK_FILL);
+  }
+
+  { /* ALLOW HTML -> [render] allow_html */
+    label = gtk_label_new(_("Allow HTML:"));
+    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 8, 9, GTK_FILL, GTK_FILL);
+
+    wid = gtk_check_button_new_with_label(_("Allow raw HTML passthrough"));
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(wid), allow_html_on);
+    conf->priv->widgets.allow_html_check = wid;
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 8, 9, GTK_FILL | GTK_EXPAND, GTK_FILL);
+  }
+
+  { /* SCROLL SYNC -> [render] scroll_sync */
+    label = gtk_label_new(_("Scroll Sync:"));
+    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 9, 10, GTK_FILL, GTK_FILL);
+
+    wid = gtk_check_button_new_with_label(_("Sync preview scroll position with editor"));
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(wid), scroll_sync_on);
+    conf->priv->widgets.scroll_sync_check = wid;
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 9, 10, GTK_FILL | GTK_EXPAND, GTK_FILL);
+  }
+
   conf->priv->dlg_handle = g_signal_connect_swapped(dialog, "response",
     G_CALLBACK(on_dialog_response), conf);
 
@@ -687,6 +840,8 @@ markdown_config_get_template_text(MarkdownConfig *conf)
   if (!conf->priv->tmpl_text) {
     markdown_config_load_template_text(conf);
   }
+  if (!conf->priv->tmpl_text || !conf->priv->tmpl_text[0])
+    return md_default_template();
   return (const gchar *) conf->priv->tmpl_text;
 }
 
@@ -745,4 +900,24 @@ markdown_config_get_str(MarkdownConfig *conf, const gchar *key, const gchar *def
     return g_strdup(def);
   }
   return v;
+}
+
+void
+markdown_config_set_bool(MarkdownConfig *conf, const gchar *key, gboolean value)
+{
+  g_return_if_fail(MARKDOWN_IS_CONFIG(conf) && key != NULL);
+  if (!conf->priv->kf)
+    return;
+  g_key_file_set_boolean(conf->priv->kf, "render", key, value ? TRUE : FALSE);
+  schedule_config_save(conf);
+}
+
+void
+markdown_config_set_str(MarkdownConfig *conf, const gchar *key, const gchar *value)
+{
+  g_return_if_fail(MARKDOWN_IS_CONFIG(conf) && key != NULL);
+  if (!conf->priv->kf)
+    return;
+  g_key_file_set_string(conf->priv->kf, "render", key, value ? value : "");
+  schedule_config_save(conf);
 }

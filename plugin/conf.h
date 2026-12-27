@@ -69,9 +69,12 @@ gchar *markdown_config_get_dirname(MarkdownConfig *conf);
 MarkdownConfigViewPos markdown_config_get_view_pos(MarkdownConfig *conf);
 void markdown_config_set_view_pos(MarkdownConfig *conf, MarkdownConfigViewPos view_pos);
 
-/* [render] 段配置：gfm / allow_html / theme。缺省或读不到时返回 def。 */
+/* [render] 段配置：theme(light|dark) / gfm / allow_html / scroll_sync。
+ * 缺省（旧配置无 [render] 段或缺键）时返回 def，不报错不崩。 */
 gboolean markdown_config_get_bool(MarkdownConfig *conf, const gchar *key, gboolean def);
 gchar *markdown_config_get_str(MarkdownConfig *conf, const gchar *key, const gchar *def);
+void markdown_config_set_bool(MarkdownConfig *conf, const gchar *key, gboolean value);
+void markdown_config_set_str(MarkdownConfig *conf, const gchar *key, const gchar *value);
 
 G_END_DECLS
 
