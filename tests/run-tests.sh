@@ -1,0 +1,310 @@
+#!/usr/bin/env bash
+# 金样测试：tests/cases/<name>.md -> 与 tests/cases/<name>.html 逐字节比较。
+# 另验证各参数（--toc/--no-gfm/--allow-html/--theme/--css/--no-highlight）、退出码。
+set -u
+cd "$(dirname "$0")/.."
+BIN=./bin/md2html
+fail=0
+pass=0
+
+ok()   { pass=$((pass + 1)); }
+bad()  { fail=$((fail + 1)); echo "FAIL $1"; }
+
+has()   { printf '%s' "$2" | grep -qF -- "$3" && ok || bad "$1: 缺少 $(printf '%q' "$3")"; }
+hasnt() { printf '%s' "$2" | grep -qF -- "$3" && bad "$1: 不应出现 $(printf '%q' "$3")" || ok; }
+
+for md in tests/cases/*.md; do
+    base="${md%.md}"
+    exp="${base}.html"
+    if [ ! -f "$exp" ]; then
+        echo "SKIP $md (缺少 $exp)"
+        continue
+    fi
+    out=$("$BIN" "$md")
+    if [ "$out" = "$(cat "$exp")" ]; then
+        ok
+    else
+        bad "$md"
+        diff <(printf '%s\n' "$out") "$exp" | head -20
+    fi
+done
+
+# --- R1 GFM ---
+gfm=$(printf '| a | b |\n|---|---|\n| 1 | 2 |\n\n- [ ] todo\n\n~~del~~ www.example.com\n')
+gfm_out=$(printf '%s' "$gfm" | "$BIN")
+has   gfm-table   "$gfm_out" "<table>"
+has   gfm-task    "$gfm_out" 'type="checkbox"'
+has   gfm-strike  "$gfm_out" "<del>del</del>"
+nogfm=$(printf '%s' "$gfm" | "$BIN" --no-gfm)
+hasnt nogfm-table "$nogfm" "<table>"
+hasnt nogfm-task  "$nogfm" 'type="checkbox"'
+
+# --- R2 TOC / 锚点 ---
+toc=$(printf '# A\n\n## B\n\n## B\n\n[TOC]\n' | "$BIN" --toc)
+has toc-nav  "$toc" '<nav class="toc">'
+has toc-id   "$toc" 'id="a"'
+has toc-dup  "$toc" 'id="b-2"'
+has toc-frag "$(printf '# A\n\n## B\n\n[TOC]\n' | "$BIN")" '<nav class="toc">'
+cjk=$(printf '# 中文标题\n' | "$BIN")
+has cjk-id   "$cjk" 'id="中文标题"'
+
+# --- R3 清洗 ---
+raw=$(printf '<script>alert(1)</script>\n')
+hasnt safe-script   "$(printf '%s' "$raw" | "$BIN")" "<script>"
+allow=$(printf '%s' "$raw" | "$BIN" --allow-html)
+has   allow-script  "$allow" "<script>"
+js=$(printf '[x](javascript:alert(1))\n' | "$BIN")
+has   js-escaped    "$js" 'javascript&#58;'
+title=$(printf '# x\n' | "$BIN" --standalone --title '<b>t</b>')
+has   title-escape "$title" '&lt;b&gt;t&lt;/b&gt;'
+
+# --- R4 高亮 ---
+code=$(printf '```c\nint main(void){ return "x"; } // c\n```\n')
+out=$("$BIN" <<< "$code")
+has   hl-lang  "$out" 'class="language-c"'
+has   hl-kw    "$out" 'tok-kw'
+has   hl-str   "$out" 'tok-str'
+has   hl-com   "$out" 'tok-com'
+nohl=$(printf '%s' "$code" | "$BIN" --no-highlight)
+has   nohl-lang "$nohl" 'class="language-c"'
+hasnt nohl-tok  "$nohl" 'tok-'
+
+# --- R5 主题 / CSS / 模板 ---
+light=$("$BIN" --standalone tests/cases/01-headings.md)
+dark=$("$BIN" --standalone --theme dark tests/cases/01-headings.md)
+[ "$light" != "$dark" ] && ok || bad "theme: light 与 dark 输出相同"
+has light-css "$light" '<!DOCTYPE html>'
+hasnt light-tok "$light" '@@markdown@@'
+tmpl=$(mktemp)
+printf '<html><body><p>前置</p></body></html>' > "$tmpl"
+has custom-tmpl "$("$BIN" --standalone --template "$tmpl" tests/cases/01-headings.md)" '<h1'
+cssf=$(mktemp)
+printf 'body { color: #123456; }\n' > "$cssf"
+has css-extra "$("$BIN" --standalone --css "$cssf" tests/cases/01-headings.md)" '#123456'
+
+# --- R6 退出码 ---
+if "$BIN" --bogus >/dev/null 2>&1; then bad "unknown flag should exit 2"; else
+  "$BIN" --bogus >/dev/null 2>&1; [ $? -eq 2 ] && ok || bad "unknown flag exit code != 2"
+fi
+if "$BIN" tests/cases/__missing__.md >/dev/null 2>&1; then bad "missing input should fail"; else ok; fi
+"$BIN" --help >/dev/null && ok || bad "--help failed"
+
+# --- 临时目录与后台进程清理 ---
+TMPD=$(mktemp -d)
+WATCH_PID=""
+cleanup() {
+    if [ -n "${WATCH_PID:-}" ]; then
+        kill "$WATCH_PID" 2>/dev/null || true
+        wait "$WATCH_PID" 2>/dev/null || true
+    fi
+    rm -rf "$TMPD"
+}
+trap cleanup EXIT
+
+expect_rc() { # name expected_rc cmd...
+    local name="$1" want="$2" rc
+    shift 2
+    "$@" >/dev/null 2>&1
+    rc=$?
+    [ "$rc" -eq "$want" ] && ok || bad "$name: exit rc=$rc, expected $want"
+}
+
+# --- P1 幂等检查（同一输入连续渲染两次输出一致） ---
+for f in tests/cases/10-toc.md tests/cases/18-slug-section-collision.md tests/cases/16-highlight-diff-markdown.md; do
+    r1=$("$BIN" --toc --standalone --theme dark "$f")
+    r2=$("$BIN" --toc --standalone --theme dark "$f")
+    [ "$r1" = "$r2" ] && ok || bad "idempotent: $f 两次渲染输出不同"
+done
+mix=$(printf -- '---\ntitle: Mix\ntoc: true\n---\n# A\n\n| x | y |\n|---|---|\n| 1 | 2 |\n\n### 深\n```rust\nlet s = "a"; // c\n```\n')
+m1=$(printf '%s' "$mix" | "$BIN" --standalone --toc)
+m2=$(printf '%s' "$mix" | "$BIN" --standalone --toc)
+[ "$m1" = "$m2" ] && ok || bad "idempotent: mixed input 两次渲染输出不同"
+
+# --- P5.1 新增语言高亮（rust/java/css/sql/yaml/xml/diff/markdown 共 8 种） ---
+check_lang() { # lang snippet
+    local lang="$1" snip="$2" out
+    out=$(printf '```%s\n%s\n```\n' "$lang" "$snip" | "$BIN")
+    has "hl-$lang-cls"  "$out" "class=\"language-$lang\""
+    has "hl-$lang-kw"   "$out" 'class="tok-kw"'
+    has "hl-$lang-str"  "$out" 'class="tok-str"'
+    has "hl-$lang-com"  "$out" 'class="tok-com"'
+}
+check_lang rust     'fn main() { let s = "x"; // c
+}'
+check_lang java     'class A { String s = "x"; // c
+}'
+check_lang css      '/* c */ a { color: red; content: "x"; }'
+check_lang sql      '-- c
+select '\''x'\'' from t;'
+check_lang yaml     '# c
+key: "v"
+on: true'
+check_lang xml      '<!-- c -->
+<tag xml="1.0">t</tag>'
+check_lang diff     '@@ -1 +1 @@
+-old
++new'
+check_lang markdown '<!-- c --> `code` TODO'
+
+newhl=$(printf '```rust\nfn a() {}\n```\n\n```java\nclass B {}\n```\n\n```css\na { color: red; }\n```\n\n```sql\nselect 1;\n```\n\n```yaml\na: true\n```\n\n```xml\n<a/>\n```\n\n```diff\n+x\n```\n\n```markdown\n`c`\n```\n')
+has   hl-alias-lang "$(printf '```rs\nlet x = 1;\n```\n' | "$BIN")" 'class="language-rs"'
+has   hl-alias-kw   "$(printf '```rs\nlet x = 1;\n```\n' | "$BIN")" 'tok-kw'
+nohl_new=$(printf '%s' "$newhl" | "$BIN" --no-highlight)
+hasnt nohl-new-tok  "$nohl_new" 'tok-'
+has   nohl-new-cls  "$nohl_new" 'class="language-sql"'
+bad_tok_cls=$(printf '%s' "$newhl" | "$BIN" | grep -o 'class="tok-[^"]*"' | grep -vE '^class="tok-(kw|str|com)"$' || true)
+[ -z "$bad_tok_cls" ] && ok || bad "highlight used classes outside tok-kw/str/com: $bad_tok_cls"
+
+# --- P5.2 标题 slug 边界 ---
+has slug-emoji-fallback "$(printf '# 🎉\n' | "$BIN")" '<h1 id="section">'
+has slug-cjk-punct-fb   "$(printf '## ！！！？？？\n' | "$BIN")" 'id="section"'
+has slug-ascii-punct-fb  "$(printf '# --- === ***\n' | "$BIN")" 'id="section"'
+has slug-punct-entity-fb "$(printf '# &amp; &lt; &#x1F600;\n' | "$BIN")" 'id="section"'
+raw_h=$(printf '<h2 id="custom" class="c">已有</h2>\n\n<h3 id="keep2">Keep</h3>\n')
+got_h=$(printf '%s' "$raw_h" | "$BIN" --allow-html)
+has   exist-id-raw1 "$got_h" '<h2 id="custom" class="c">已有</h2>'
+has   exist-id-raw2 "$got_h" '<h3 id="keep2">Keep</h3>'
+id_cnt=$(printf '%s' "$got_h" | grep -o 'id="' | wc -l | tr -d ' ')
+[ "$id_cnt" = "2" ] && ok || bad "existing id duplicated/lost (id count=$id_cnt): $got_h"
+doc_h=$(printf '%s\n' "$raw_h" | "$BIN" --allow-html --toc --standalone)
+has exist-id-toc1 "$doc_h" 'href="#custom"'
+has exist-id-toc2 "$doc_h" 'href="#keep2"'
+attr_h=$(printf '<h2 class="lead">属性标题</h2>\n' | "$BIN" --allow-html)
+has attr-id-added "$attr_h" '<h2 id="属性标题" class="lead">'
+long_title=$(printf '超长标题文字%.0s' {1..20})
+long_out=$(printf '# %s\n\n# %s\n' "$long_title" "$long_title" | "$BIN")
+has slug-long-full  "$long_out" "id=\"$long_title\""
+has slug-long-dedup "$long_out" "id=\"$long_title-2\""
+
+# --- P5.3 TOC 深度（--toc-depth N，1–6，默认 3） ---
+deep=$(printf '# H1\n\n## H2\n\n### H3\n\n#### H4\n\n##### H5\n\n###### H6\n')
+d_def=$(printf '%s' "$deep" | "$BIN" --toc --standalone)
+has   td-def-h3      "$d_def" 'href="#h3"'
+hasnt td-def-no-h4   "$d_def" 'href="#h4"'
+has   td-def-h4-id   "$d_def" '<h4 id="h4">'
+d2=$(printf '%s' "$deep" | "$BIN" --toc --standalone --toc-depth 2)
+has   td2-h2         "$d2" 'href="#h2"'
+hasnt td2-no-h3      "$d2" 'href="#h3"'
+has   td2-h3-id      "$d2" '<h3 id="h3">'
+d1=$(printf '%s' "$deep" | "$BIN" --toc --standalone --toc-depth 1)
+has   td1-h1         "$d1" 'href="#h1"'
+hasnt td1-no-h2      "$d1" 'href="#h2"'
+d6=$(printf '%s' "$deep" | "$BIN" --toc --standalone --toc-depth 6)
+has   td6-h6         "$d6" 'href="#h6"'
+dfrag=$(printf '[TOC]\n\n# A\n\n## B\n\n### C\n' | "$BIN" --toc-depth 2)
+has   td-frag-nav    "$dfrag" '<nav class="toc">'
+has   td-frag-h2     "$dfrag" 'href="#b"'
+hasnt td-frag-no-h3  "$dfrag" 'href="#c"'
+has   td-frag-h3-id  "$dfrag" '<h3 id="c">'
+expect_rc td-depth-0    2 "$BIN" --toc-depth 0
+expect_rc td-depth-7    2 "$BIN" --toc-depth 7
+expect_rc td-depth-neg  2 "$BIN" --toc-depth -1
+expect_rc td-depth-abc  2 "$BIN" --toc-depth abc
+expect_rc td-depth-frac 2 "$BIN" --toc-depth 2.5
+expect_rc td-depth-miss 2 "$BIN" --toc-depth
+
+# --- P5.4 YAML front matter ---
+fm_doc=$(printf -- '---\ntitle: X\ntoc: true\n---\n# 标题一\n\n## 小节\n')
+fm_html=$(printf '%s' "$fm_doc" | "$BIN" --standalone)
+has fm-title-tag      "$fm_html" '<title>X</title>'
+has fm-toc-on         "$fm_html" '<nav class="toc">'
+has fm-body-heading   "$fm_html" '<h1 id="标题一">标题一</h1>'
+hasnt fm-no-leak-txt  "$fm_html" 'title:'
+hasnt fm-no-leak-hr   "$fm_html" '<hr>'
+fm_esc=$(printf -- '---\ntitle: A & "B" <C>\n---\n正文\n' | "$BIN" --standalone)
+has fm-title-escaped  "$fm_esc" '<title>A &amp; &quot;B&quot; &lt;C&gt;</title>'
+fm_q=$(printf -- '---\ntitle: "Quoted # title"\n---\n正文\n' | "$BIN" --standalone)
+has fm-title-quoted   "$fm_q" '<title>Quoted # title</title>'
+fm_cli_t=$(printf -- '---\ntitle: FM Title\n---\n正文\n' | "$BIN" --standalone --title 'CLI Title')
+has fm-cli-title-prio "$fm_cli_t" '<title>CLI Title</title>'
+tmpl2="$TMPD/tmpl.html"
+printf '<html><head><title>@@title@@</title></head><body>@@toc@@|@@markdown@@</body></html>' > "$tmpl2"
+fm_tmpl=$(printf -- '---\ntitle: 自定义 <模板>\ntoc: true\n---\n# T\n' | "$BIN" --standalone --template "$tmpl2")
+has fm-tmpl-title     "$fm_tmpl" '<title>自定义 &lt;模板&gt;</title>'
+has   fm-tmpl-toc     "$fm_tmpl" '<nav class="toc">'
+hasnt fm-tmpl-no-ph   "$fm_tmpl" '@@title@@'
+fm_toc_false=$(cat tests/cases/22-frontmatter-toc-false.md | "$BIN" --standalone --toc)
+hasnt fm-toc-false-no "$fm_toc_false" '<nav class="toc">'
+has   fm-toc-false-ti "$fm_toc_false" '<title>无目录文档</title>'
+hasnt fm-toc-false-le "$fm_toc_false" 'toc:'
+fm_dots=$(printf -- '---\ntitle: Ellipsis\n...\n\n内容\n' | "$BIN" --standalone)
+has   fm-dots-title   "$fm_dots" '<title>Ellipsis</title>'
+hasnt fm-dots-leak    "$fm_dots" 'title:'
+fm_unclosed=$("$BIN" --standalone tests/cases/21-frontmatter-unclosed.md)
+has   fm-unclosed-hr  "$fm_unclosed" '<hr>'
+has   fm-unclosed-tt  "$fm_unclosed" '<title>Markdown Preview</title>'
+has   fm-unclosed-txt "$fm_unclosed" 'title: 没有结束行'
+nofm=$("$BIN" --standalone tests/cases/06-blockquote.md)
+has   nofm-default-tt "$nofm" '<title>Markdown Preview</title>'
+has   nofm-mid-hr     "$nofm" '<hr>'
+
+# --- P5.5 文件输出 --out 与 --watch 与 --help ---
+out_f="$TMPD/out-standalone.html"
+"$BIN" --standalone --toc --theme dark --out "$out_f" tests/cases/10-toc.md
+[ -s "$out_f" ] && ok || bad "--out standalone file missing or empty"
+exp_std=$("$BIN" --standalone --toc --theme dark tests/cases/10-toc.md)
+got_f=$(cat "$out_f")
+[ "$got_f" = "$exp_std" ] && ok || bad "--out content differs from stdout"
+out_f2="$TMPD/out-frag.html"
+"$BIN" --out "$out_f2" tests/cases/07-table.md
+exp_frag=$(cat tests/cases/07-table.html)
+got_f2=$(cat "$out_f2")
+[ "$got_f2" = "$exp_frag" ] && ok || bad "--out fragment content differs from golden"
+expect_rc out-bad-dir 1 "$BIN" --out "$TMPD/no-such-dir/x.html" tests/cases/01-headings.md
+expect_rc out-no-arg   2 "$BIN" --out
+
+expect_rc watch-no-out     2 "$BIN" --watch tests/cases/01-headings.md
+expect_rc watch-no-input   2 "$BIN" --watch --out "$TMPD/w-none.html"
+expect_rc watch-missing-in 1 "$BIN" --watch --out "$TMPD/w-miss.html" "$TMPD/no-input.md"
+
+w_in="$TMPD/watch.md"
+w_out="$TMPD/watch.html"
+printf '# First Version\n' > "$w_in"
+"$BIN" --watch --out "$w_out" "$w_in" >/dev/null 2>&1 &
+WATCH_PID=$!
+for _ in $(seq 1 30); do [ -s "$w_out" ] && break; sleep 0.1; done
+w_first=$(cat "$w_out" 2>/dev/null || true)
+has watch-initial "$w_first" '<h1 id="first-version">First Version</h1>'
+printf '# Second Changed Content\n' > "$w_in"
+for _ in $(seq 1 40); do
+    grep -qF 'Second Changed Content' "$w_out" 2>/dev/null && break
+    sleep 0.1
+done
+w_second=$(cat "$w_out" 2>/dev/null || true)
+has   watch-updated   "$w_second" '<h1 id="second-changed-content">Second Changed Content</h1>'
+hasnt watch-old-gone  "$w_second" 'id="first-version"'
+kill "$WATCH_PID" 2>/dev/null || true
+wait "$WATCH_PID" 2>/dev/null || true
+WATCH_PID=""
+
+help_out=$("$BIN" --help)
+for flag in --standalone --template --title --theme --css --toc --toc-depth --no-gfm --allow-html --no-highlight --out --watch --version; do
+    has "help-$flag" "$help_out" "$flag"
+done
+
+# --- §1 旧 API 与 core 纯 libc 编译检查（不链 glib/GTK） ---
+cat > "$TMPD/legacy_api_test.c" <<'EOF'
+#include <string.h>
+#include "markdown_render.h"
+int main(void) {
+    const char *md = "# Hi\n\n**bold** and `code`\n";
+    char *a = md_render_html(md, strlen(md));
+    char *b = md_render_document(md, strlen(md), NULL, "T");
+    int ok = a && b && strstr(a, "<strong>bold</strong>") != 0 &&
+             strstr(b, "<title>T</title>") != 0 && strstr(b, "<!DOCTYPE html>") != 0;
+    md_render_free(a);
+    md_render_free(b);
+    return ok ? 0 : 1;
+}
+EOF
+if ${CC:-cc} -Icore -Ivendor/md4c -std=gnu99 -Wall -Wextra -o "$TMPD/legacy_api_test" \
+    "$TMPD/legacy_api_test.c" core/markdown_render.c vendor/md4c/md4c.c \
+    vendor/md4c/md4c-html.c vendor/md4c/entity.c >"$TMPD/cc.log" 2>&1 && "$TMPD/legacy_api_test"; then
+    ok
+else
+    bad "legacy API (md_render_html/md_render_document) libc-only build/run failed"
+    cat "$TMPD/cc.log"
+fi
+
+echo "pass=$pass fail=$fail"
+[ "$fail" -eq 0 ]
