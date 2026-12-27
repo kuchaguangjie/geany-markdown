@@ -3,15 +3,24 @@
  * Usage:
  *   md2html [--standalone] [--template FILE] [--title TITLE] [--theme light|dark]
  *           [--css FILE] [--toc | --no-toc] [--toc-depth N] [--no-gfm] [--allow-html]
- *           [--no-highlight] [--out FILE] [--watch] [--version] [--help] [FILE]
+ *           [--no-highlight] [--out FILE] [--watch] [--serve PORT] [--version] [--help] [FILE]
  */
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/types.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "config.h"
 #include "markdown_render.h"
@@ -73,6 +82,8 @@ static void usage(FILE *fp)
             "  --out FILE              Write output to FILE instead of stdout.\n"
             "  --watch                 Poll input mtime every 500ms and re-render on change.\n"
             "                          Requires --out FILE and an input FILE.\n"
+            "  --serve PORT            Serve on http://127.0.0.1:PORT/ (loopback only) with auto-reload.\n"
+            "                          Requires an input FILE; cannot combine with --out/--watch.\n"
             "  --version / -h, --help  Show version / this help and exit.\n"
             "\n"
             "YAML front matter is parsed when the first line is a standalone --- and a closing\n"
@@ -152,6 +163,302 @@ static int render_and_write(const char *input_path, const char *template_path,
     return 0;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Loopback-only local preview HTTP server (libc/POSIX sockets only)            */
+/* ------------------------------------------------------------------------- */
+
+static volatile sig_atomic_t g_serve_stop = 0;
+
+static void on_serve_sigint(int sig)
+{
+    (void)sig;
+    g_serve_stop = 1;
+}
+
+static void serve_set_sigint_flag(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_serve_sigint;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    signal(SIGPIPE, SIG_IGN);
+}
+
+static int send_all_bytes(int fd, const char *buf, size_t n)
+{
+    size_t off = 0;
+    while (off < n) {
+#ifdef MSG_NOSIGNAL
+        ssize_t w = send(fd, buf + off, n - off, MSG_NOSIGNAL);
+#else
+        ssize_t w = send(fd, buf + off, n - off, 0);
+#endif
+        if (w < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (w == 0)
+            return -1;
+        off += (size_t)w;
+    }
+    return 0;
+}
+
+static void send_http_response(int fd, int status, const char *reason,
+                               const char *ctype, const char *body, size_t blen, int is_head)
+{
+    char hdr[512];
+    int hn = snprintf(hdr, sizeof(hdr),
+                      "HTTP/1.1 %d %s\r\n"
+                      "Content-Type: %s\r\n"
+                      "Content-Length: %lu\r\n"
+                      "Cache-Control: no-store\r\n"
+                      "Connection: close\r\n\r\n",
+                      status, reason, ctype, (unsigned long)blen);
+    if (hn > 0)
+        send_all_bytes(fd, hdr, (size_t)hn);
+    if (!is_head && blen > 0)
+        send_all_bytes(fd, body, blen);
+}
+
+static void content_version_hex(const char *data, size_t len, char out[17])
+{
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)(unsigned char)data[i];
+        h *= 1099511628211ULL;
+    }
+    snprintf(out, 17, "%016llx", (unsigned long long)h);
+}
+
+/* Render full standalone HTML document for serving, injecting live-reload script. */
+static char *render_for_server(const char *input_path, const char *template_path,
+                               const char *css_path, const char *title,
+                               unsigned opts, int theme, char version_out[17])
+{
+    size_t len = 0;
+    char *text = read_file(input_path, &len);
+    if (!text)
+        return NULL;
+
+    char *tmpl = NULL;
+    if (template_path) {
+        size_t tl = 0;
+        tmpl = read_file(template_path, &tl);
+    }
+    char *css = NULL;
+    if (css_path) {
+        size_t cl = 0;
+        css = read_file(css_path, &cl);
+    }
+
+    /* opts passed in for serve omit MD_OPT_NO_TOC override from CLI --no-toc unless set; core handles flags */
+    char *doc = md_render_document_ex(text, len, tmpl, title, opts, theme, css);
+    content_version_hex(text, len, version_out);
+
+    free(text);
+    free(tmpl);
+    free(css);
+    if (!doc)
+        return NULL;
+
+    char script[1200];
+    int sn = snprintf(script, sizeof(script),
+        "<script>(function(){if(window.__mdLiveReload){return;}window.__mdLiveReload=true;"
+        "var v='%s';setInterval(function(){try{var x=new XMLHttpRequest();"
+        "x.open('GET','/__md_version?t='+Date.now(),true);"
+        "x.onreadystatechange=function(){if(x.readyState===4&&x.status===200){"
+        "var nv=x.responseText||'';if(nv.length>0&&nv!==v){v=nv;window.location.reload();}}};"
+        "x.send(null);}catch(e){}},700);})();</script>\n", version_out);
+    if (sn <= 0) {
+        return doc;
+    }
+
+    size_t script_len = (size_t)sn;
+    if (script_len >= sizeof(script))
+        script_len = strlen(script);
+
+    const char *close_b = strstr(doc, "</body>");
+    size_t doc_len = strlen(doc);
+    char *out = (char *)malloc(doc_len + script_len + 1);
+    if (!out) {
+        free(doc);
+        return doc_len ? strdup(doc) : NULL;
+    }
+    if (close_b) {
+        size_t head = (size_t)(close_b - doc);
+        memcpy(out, doc, head);
+        memcpy(out + head, script, script_len);
+        memcpy(out + head + script_len, close_b, doc_len - head + 1);
+    } else {
+        memcpy(out, doc, doc_len);
+        memcpy(out + doc_len, script, script_len + 1);
+    }
+    free(doc);
+    return out;
+}
+
+static void handle_client_conn(int fd, const char *input_path, const char *template_path,
+                               const char *css_path, const char *title, unsigned opts,
+                               int theme)
+{
+    struct timeval tv;
+    tv.tv_sec = 2;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    char req[16384];
+    size_t rlen = 0;
+    while (rlen + 1 < sizeof(req)) {
+        ssize_t r = recv(fd, req + rlen, sizeof(req) - 1 - rlen, 0);
+        if (r < 0) {
+            if (errno == EINTR && !g_serve_stop)
+                continue;
+            break;
+        }
+        if (r == 0)
+            break;
+        rlen += (size_t)r;
+        req[rlen] = '\0';
+        if (strstr(req, "\r\n\r\n") || strstr(req, "\n\n"))
+            break;
+    }
+    req[rlen] = '\0';
+
+    char method[16] = {0};
+    char path[2048] = {0};
+    char *sp1 = strchr(req, ' ');
+    if (sp1) {
+        size_t ml = (size_t)(sp1 - req);
+        if (ml >= sizeof(method))
+            ml = sizeof(method) - 1;
+        memcpy(method, req, ml);
+        method[ml] = '\0';
+        char *sp2 = strchr(sp1 + 1, ' ');
+        size_t pl = sp2 ? (size_t)(sp2 - (sp1 + 1)) : strlen(sp1 + 1);
+        if (pl >= sizeof(path))
+            pl = sizeof(path) - 1;
+        memcpy(path, sp1 + 1, pl);
+        path[pl] = '\0';
+    }
+
+    char *qm = strchr(path, '?');
+    if (qm)
+        *qm = '\0';
+
+    int is_head = (strcmp(method, "HEAD") == 0);
+    if (strcmp(method, "GET") != 0 && !is_head) {
+        const char *msg = "Method Not Allowed\n";
+        send_http_response(fd, 405, "Method Not Allowed", "text/plain; charset=utf-8", msg, strlen(msg), is_head);
+        return;
+    }
+
+    if (strcmp(path, "/__md_version") == 0 || strcmp(path, "/__version") == 0) {
+        size_t len = 0;
+        char *text = read_file(input_path, &len);
+        char ver[17] = "unavailable";
+        if (text) {
+            content_version_hex(text, len, ver);
+            free(text);
+        }
+        send_http_response(fd, 200, "OK", "text/plain; charset=utf-8", ver, strlen(ver), is_head);
+        return;
+    }
+
+    if (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0) {
+        char ver[17];
+        char *html = render_for_server(input_path, template_path, css_path, title, opts, theme, ver);
+        if (!html) {
+            const char *msg = "Input file temporarily unavailable\n";
+            send_http_response(fd, 503, "Service Unavailable", "text/plain; charset=utf-8", msg, strlen(msg), is_head);
+            return;
+        }
+        send_http_response(fd, 200, "OK", "text/html; charset=utf-8", html, strlen(html), is_head);
+        free(html);
+        return;
+    }
+
+    {
+        const char *msg = "Not Found\n";
+        send_http_response(fd, 404, "Not Found", "text/plain; charset=utf-8", msg, strlen(msg), is_head);
+    }
+}
+
+static int run_serve(int port, const char *input_path, const char *template_path,
+                     const char *css_path, const char *title, unsigned opts, int theme)
+{
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (lfd < 0) {
+        fprintf(stderr, "md2html: failed to create socket: %s\n", strerror(errno));
+        return 1;
+    }
+    int one = 1;
+    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK); /* loopback interface only (127.0.0.1), never wildcard address */
+    sa.sin_port = htons((uint16_t)port);
+
+    if (bind(lfd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        fprintf(stderr, "md2html: cannot bind to 127.0.0.1:%d: %s\n", port, strerror(errno));
+        close(lfd);
+        return 1;
+    }
+    if (listen(lfd, 16) != 0) {
+        fprintf(stderr, "md2html: listen failed on 127.0.0.1:%d: %s\n", port, strerror(errno));
+        close(lfd);
+        return 1;
+    }
+
+    g_serve_stop = 0;
+    serve_set_sigint_flag();
+
+    printf("Serving on http://127.0.0.1:%d/\n", port);
+    fflush(stdout);
+
+    while (!g_serve_stop) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(lfd, &rfds);
+        struct timeval tv;
+        tv.tv_sec = 0;
+        tv.tv_usec = 200000; /* 200ms tick so Ctrl+C exits promptly */
+        int rc = select(lfd + 1, &rfds, NULL, NULL, &tv);
+        if (rc < 0) {
+            if (errno == EINTR)
+                continue;
+            if (g_serve_stop)
+                break;
+            fprintf(stderr, "md2html: select error: %s\n", strerror(errno));
+            close(lfd);
+            return 1;
+        }
+        if (rc == 0 || !FD_ISSET(lfd, &rfds))
+            continue;
+
+        struct sockaddr_in caddr;
+        memset(&caddr, 0, sizeof(caddr));
+        socklen_t clen = sizeof(caddr);
+        int cfd = accept(lfd, (struct sockaddr *)&caddr, &clen);
+        if (cfd < 0) {
+            if (errno == EINTR || errno == EAGAIN)
+                continue;
+            continue;
+        }
+        handle_client_conn(cfd, input_path, template_path, css_path, title, opts, theme);
+        close(cfd);
+    }
+
+    close(lfd);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *input_path = NULL;
@@ -161,6 +468,8 @@ int main(int argc, char **argv)
     const char *out_path = NULL;
     int standalone = 0;
     int watch = 0;
+    int serve = 0;
+    int serve_port = 0;
     int toc_depth = 2;
     int theme = MD_THEME_LIGHT;
     unsigned opts = MD_OPT_DEFAULT;
@@ -218,6 +527,21 @@ int main(int argc, char **argv)
             out_path = argv[++i];
         } else if (strcmp(argv[i], "--watch") == 0) {
             watch = 1;
+        } else if (strcmp(argv[i], "--serve") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "md2html: --serve requires a port number (1-65535)\n");
+                return 2;
+            }
+            const char *s = argv[++i];
+            char *end = NULL;
+            long v = strtol(s, &end, 10);
+            if (s[0] == '\0' || isspace((unsigned char)s[0]) || end == s ||
+                *end != '\0' || v < 1 || v > 65535) {
+                fprintf(stderr, "md2html: --serve port must be an integer between 1 and 65535 (got '%s')\n", s);
+                return 2;
+            }
+            serve = 1;
+            serve_port = (int)v;
         } else if (strcmp(argv[i], "--version") == 0) {
             printf("md2html %s\n", MD2HTML_VERSION);
             return 0;
@@ -237,6 +561,18 @@ int main(int argc, char **argv)
     }
 
     opts = (opts & ~MD_TOC_DEPTH_MASK) | MD_OPT_TOC_DEPTH(toc_depth);
+
+    if (serve) {
+        if (!input_path) {
+            fprintf(stderr, "md2html: --serve requires an input FILE\n");
+            return 2;
+        }
+        if (out_path || watch) {
+            fprintf(stderr, "md2html: --serve cannot be combined with --out or --watch\n");
+            return 2;
+        }
+        return run_serve(serve_port, input_path, template_path, css_path, title, opts, theme);
+    }
 
     if (watch) {
         if (!out_path) {

@@ -38,7 +38,7 @@ for run in 1 2; do
 
     bench_out=$(cd "$SRC" && make -s bench)
     printf '%s\n' "$bench_out" | grep -E 'Cold render|Repeated-title|BENCH SUMMARY|BENCH RESULT'
-    if ! grep -q 'BENCH RESULT: PASS' <<<"$bench_out"; then
+    if ! printf '%s' "$bench_out" | grep -q 'BENCH RESULT: PASS'; then
         echo "VERIFY FAILED: bench failed in run $run" >&2
         exit 1
     fi
@@ -48,7 +48,7 @@ for run in 1 2; do
     printf '%s\n' "$demo_out" | grep -E 'in=|DEMO SUMMARY|DEMO RESULT'
     demo_summary=$(printf '%s' "$demo_out" | grep '^DEMO SUMMARY:')
     demo_files=$(printf '%s' "$demo_summary" | sed -n 's/.*files_rendered=\([0-9]*\).*/\1/p')
-    if ! grep -q 'fail=0' <<<"$demo_summary"; then
+    if ! printf '%s' "$demo_summary" | grep -q 'fail=0'; then
         echo "VERIFY FAILED: demo failed in run $run" >&2
         exit 1
     fi
@@ -58,7 +58,7 @@ for run in 1 2; do
     mkdir -p "$dist_dir"
     dist_out=$(cd "$SRC" && make -s dist DIST_DIR="$dist_dir")
     printf '%s\n' "$dist_out" | grep '^DIST '
-    tar_pkg="$dist_dir/geany-markdown-0.4.3.tar.gz"
+    tar_pkg="$dist_dir/geany-markdown-0.4.4.tar.gz"
     mkdir -p "$WORK/extracted$run"
     tar -xzf "$tar_pkg" -C "$WORK/extracted$run"
     ex_dir=$(find "$WORK/extracted$run" -mindepth 1 -maxdepth 1 -type d | head -n 1)

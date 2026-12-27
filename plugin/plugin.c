@@ -21,11 +21,53 @@
 
 #include "config.h"
 #include <string.h>
+#include <stdlib.h>
 #include <libintl.h>
 #include <geanyplugin.h>
 #include <gdk/gdkkeysyms.h>
+#include "markdown_render.h"
 #include "viewer.h"
 #include "conf.h"
+
+#ifndef SCI_GETSELECTIONSTART
+#define SCI_GETSELECTIONSTART 2164
+#endif
+#ifndef SCI_GETSELECTIONEND
+#define SCI_GETSELECTIONEND 2165
+#endif
+#ifndef SCI_LINEFROMPOSITION
+#define SCI_LINEFROMPOSITION 2166
+#endif
+#ifndef SCI_POSITIONFROMLINE
+#define SCI_POSITIONFROMLINE 2167
+#endif
+#ifndef SCI_GETLINEENDPOSITION
+#define SCI_GETLINEENDPOSITION 2136
+#endif
+#ifndef SCI_GETLINECOUNT
+#define SCI_GETLINECOUNT 2154
+#endif
+#ifndef SCI_GETCHARACTERPOINTER
+#define SCI_GETCHARACTERPOINTER 2643
+#endif
+#ifndef SCI_SETSEL
+#define SCI_SETSEL 2160
+#endif
+#ifndef SCI_BEGINUNDOACTION
+#define SCI_BEGINUNDOACTION 2078
+#endif
+#ifndef SCI_ENDUNDOACTION
+#define SCI_ENDUNDOACTION 2079
+#endif
+#ifndef SCI_SETTARGETSTART
+#define SCI_SETTARGETSTART 2190
+#endif
+#ifndef SCI_SETTARGETEND
+#define SCI_SETTARGETEND 2192
+#endif
+#ifndef SCI_REPLACETARGET
+#define SCI_REPLACETARGET 2194
+#endif
 
 #ifndef _
 #define _(s) gettext(s)
@@ -64,6 +106,7 @@ static void on_toggle_pos_menu_activate(GtkMenuItem *item, gpointer data);
 static gboolean on_viewer_key_press(GtkWidget *widget, GdkEventKey *event, gpointer data);
 static void schedule_scroll_sync(MarkdownViewer *viewer);
 static void do_refresh_now(MarkdownViewer *viewer);
+static gboolean handle_editor_join_lines(void);
 static void do_toggle_pos(MarkdownViewer *viewer);
 static gboolean on_kb_shortcut(guint keyid);
 
@@ -78,6 +121,7 @@ enum
   KB_PREVIEW_SEARCH,
   KB_PREVIEW_MENU_REFRESH,
   KB_PREVIEW_MENU_TOGGLE_POS,
+  KB_EDITOR_JOIN_LINES,
   KB_PREVIEW_COUNT
 };
 #if GTK_CHECK_VERSION(3, 24, 0)
@@ -143,24 +187,30 @@ static gboolean md_plugin_init(GeanyPlugin *plugin, gpointer data)
   /* Register preview shortcuts as Geany plugin keybindings using Ctrl+Shift combos.
    * Geany routes these before its main-window plain-Ctrl accelerators, and users can
    * rebind them in Geany's Keybindings preferences. Editor Ctrl+C/A etc. are untouched. */
+  /* Ctrl+Shift+Alt family avoids Geany 2.0 factory conflicts (Ctrl+Shift+C comment toggle,
+   * Ctrl+Shift+F find-in-files, Ctrl+Shift+D duplicate, etc.). User-rebindable in Keybindings. */
   keybindings_register_plugin(plugin, KB_PREVIEW_COPY, GDK_KEY_c,
-    GDK_CONTROL_MASK | GDK_SHIFT_MASK, on_kb_shortcut,
+    GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK, on_kb_shortcut,
     "markdown_preview_copy", _("Markdown Preview: Copy selection"));
   keybindings_register_plugin(plugin, KB_PREVIEW_SELECT_ALL, GDK_KEY_a,
-    GDK_CONTROL_MASK | GDK_SHIFT_MASK, on_kb_shortcut,
+    GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK, on_kb_shortcut,
     "markdown_preview_select_all", _("Markdown Preview: Select all"));
   keybindings_register_plugin(plugin, KB_PREVIEW_ZOOM_IN, GDK_KEY_plus,
-    GDK_CONTROL_MASK | GDK_SHIFT_MASK, on_kb_shortcut,
+    GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK, on_kb_shortcut,
     "markdown_preview_zoom_in", _("Markdown Preview: Zoom in"));
   keybindings_register_plugin(plugin, KB_PREVIEW_ZOOM_OUT, GDK_KEY_minus,
-    GDK_CONTROL_MASK | GDK_SHIFT_MASK, on_kb_shortcut,
+    GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK, on_kb_shortcut,
     "markdown_preview_zoom_out", _("Markdown Preview: Zoom out"));
   keybindings_register_plugin(plugin, KB_PREVIEW_ZOOM_RESET, GDK_KEY_0,
-    GDK_CONTROL_MASK | GDK_SHIFT_MASK, on_kb_shortcut,
+    GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK, on_kb_shortcut,
     "markdown_preview_zoom_reset", _("Markdown Preview: Reset zoom to 1:1"));
   keybindings_register_plugin(plugin, KB_PREVIEW_SEARCH, GDK_KEY_f,
-    GDK_CONTROL_MASK | GDK_SHIFT_MASK, on_kb_shortcut,
+    GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK, on_kb_shortcut,
     "markdown_preview_search", _("Markdown Preview: Search preview"));
+  /* Editor Join Lines: default Ctrl+J (matches Geany Join Lines; non-Markdown returns FALSE). */
+  keybindings_register_plugin(plugin, KB_EDITOR_JOIN_LINES, GDK_KEY_j,
+    GDK_CONTROL_MASK, on_kb_shortcut,
+    "markdown_editor_join_lines", _("Markdown Preview: Join Lines"));
   /* Menu commands are bindable in Geany Keybindings too (unbound by default). */
   keybindings_register_plugin(plugin, KB_PREVIEW_MENU_REFRESH, 0,
     0, on_kb_shortcut,
@@ -328,6 +378,84 @@ static gboolean on_viewer_key_press(GtkWidget *widget, GdkEventKey *event, gpoin
   return markdown_viewer_key_press(MARKDOWN_VIEWER(widget), event);
 }
 
+static gboolean is_markdown_for_join(const GeanyDocument *doc)
+{
+  if (!DOC_VALID(doc))
+    return FALSE;
+  const char *fn = doc->real_path ? doc->real_path : doc->file_name;
+  if (fn && fn[0]) {
+    const char *dot = strrchr(fn, '.');
+    if (dot && (g_ascii_strcasecmp(dot, ".md") == 0 || g_ascii_strcasecmp(dot, ".markdown") == 0))
+      return TRUE;
+    /* Extension present but not .md/.markdown: only accept when filetype is Markdown and doc unnamed? Keep strict to extension + Markdown type */
+    if (doc->file_type && g_strcmp0(doc->file_type->name, "Markdown") == 0 && dot == NULL)
+      return TRUE;
+    return FALSE;
+  }
+  return (doc->file_type && g_strcmp0(doc->file_type->name, "Markdown") == 0);
+}
+
+static gboolean handle_editor_join_lines(void)
+{
+  GeanyDocument *doc = document_get_current();
+  if (!is_markdown_for_join(doc) || !doc->editor || !doc->editor->sci)
+    return FALSE; /* Not Markdown: return FALSE so Geany's default Ctrl+J still runs, untouched */
+
+  ScintillaObject *sci = doc->editor->sci;
+  const char *src = (const char *) scintilla_send_message(sci, SCI_GETCHARACTERPOINTER, 0, 0);
+  if (!src)
+    return FALSE;
+
+  long sel_start = (long) scintilla_send_message(sci, SCI_GETSELECTIONSTART, 0, 0);
+  long sel_end = (long) scintilla_send_message(sci, SCI_GETSELECTIONEND, 0, 0);
+  gint first_line = 0, last_line = 0;
+  gint line_count = (gint) scintilla_send_message(sci, SCI_GETLINECOUNT, 0, 0);
+  if (line_count <= 0)
+    return TRUE;
+
+  if (sel_start == sel_end) {
+    first_line = (gint) scintilla_send_message(sci, SCI_LINEFROMPOSITION, (unsigned long)sel_start, 0);
+    if (first_line < 0 || first_line >= line_count - 1)
+      return TRUE; /* Last line: nothing to join, leave editor unchanged */
+    last_line = first_line + 1;
+  } else {
+    long lo = sel_start < sel_end ? sel_start : sel_end;
+    long hi = sel_start < sel_end ? sel_end : sel_start;
+    long last_probe = hi > lo ? hi - 1 : hi;
+    first_line = (gint) scintilla_send_message(sci, SCI_LINEFROMPOSITION, (unsigned long)lo, 0);
+    last_line = (gint) scintilla_send_message(sci, SCI_LINEFROMPOSITION, (unsigned long)last_probe, 0);
+  }
+
+  if (first_line < 0 || last_line < first_line || last_line >= line_count)
+    return TRUE;
+
+  long start_pos = (long) scintilla_send_message(sci, SCI_POSITIONFROMLINE, (unsigned long)first_line, 0);
+  long end_pos = (long) scintilla_send_message(sci, SCI_GETLINEENDPOSITION, (unsigned long)last_line, 0);
+  if (start_pos < 0 || end_pos < start_pos || (size_t)end_pos > strlen(src))
+    return TRUE;
+
+  size_t region_len = (size_t)(end_pos - start_pos);
+  size_t joined_len = 0;
+  char *joined = md_join_lines_text(src + start_pos, region_len, &joined_len);
+  if (!joined)
+    return TRUE;
+
+  scintilla_send_message(sci, SCI_BEGINUNDOACTION, 0, 0);
+  scintilla_send_message(sci, SCI_SETTARGETSTART, (unsigned long)start_pos, 0);
+  scintilla_send_message(sci, SCI_SETTARGETEND, (unsigned long)end_pos, 0);
+  scintilla_send_message(sci, SCI_REPLACETARGET, (long)joined_len, (long)joined);
+  scintilla_send_message(sci, SCI_ENDUNDOACTION, 0, 0);
+  scintilla_send_message(sci, SCI_SETSEL, (unsigned long)(start_pos + (long)joined_len),
+                         (long)(start_pos + (long)joined_len));
+
+  const char *updated = (const char *) scintilla_send_message(sci, SCI_GETCHARACTERPOINTER, 0, 0);
+  if (updated && g_viewer)
+    markdown_viewer_set_markdown(g_viewer, updated, doc->encoding ? doc->encoding : "UTF-8");
+
+  free(joined);
+  return TRUE;
+}
+
 /* Geany plugin keybinding callback (GeanyKeyCallback): invoked when user presses
  * the bound combination anywhere, without relying on focus-based discrimination. */
 static gboolean on_kb_shortcut(guint keyid)
@@ -361,6 +489,8 @@ static gboolean on_kb_shortcut(guint keyid)
     case KB_PREVIEW_MENU_TOGGLE_POS:
       do_toggle_pos(viewer);
       return TRUE;
+    case KB_EDITOR_JOIN_LINES:
+      return handle_editor_join_lines();
     default:
       return FALSE;
   }
@@ -660,9 +790,9 @@ void geany_load_module(GeanyPlugin *plugin)
   textdomain(GETTEXT_PACKAGE);
 
   /* metadata */
-  plugin->info->name = "Markdown";
+  plugin->info->name = "Markdown Preview";
   plugin->info->description = _("Real-time Markdown preview");
-  plugin->info->version = "0.4.3";
+  plugin->info->version = "0.4.4";
   plugin->info->author = "Matthew Brush <mbrush@codebrainz.ca>";
 
   /* entry points */

@@ -16,13 +16,14 @@ assert_has() { grep -qF -- "$2" <<<"$1" && ok || fail "missing '$2'"; }
 assert_hasnt() { if grep -qF -- "$2" <<<"$1"; then fail "unexpected '$2'"; else ok; fi; }
 
 plugin_src=$(tr -s ' \t\n' ' ' < plugin/plugin.c)
+help_out=$("$BIN" --help)
 viewer_src=$(tr -s ' \t\n' ' ' < plugin/viewer.c)
 conf_src=$(tr -s ' \t\n' ' ' < plugin/conf.c)
 
 # P19 keybindings & Ctrl+Shift
 kb_n=$(grep -c 'keybindings_register_plugin(' plugin/plugin.c || true)
 [ "$kb_n" -ge 8 ] && ok || fail "expected >=8 keybindings, got $kb_n"
-assert_has "$plugin_src" 'GDK_CONTROL_MASK | GDK_SHIFT_MASK'
+assert_has "$plugin_src" 'GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK'
 assert_has "$plugin_src" '_("Markdown Preview: Copy selection")'
 assert_has "$viewer_src" 'GDK_CONTROL_MASK) || !(state & GDK_SHIFT_MASK)'
 assert_hasnt "$viewer_src" 'gtk_widget_is_focus'
@@ -115,10 +116,61 @@ assert_has "$plugin_src" 'markdown_config_set_view_pos(conf, next)'
 assert_has "$plugin_src" 'KB_PREVIEW_MENU_REFRESH'
 
 # P30 / release checks
-assert_has "$("$BIN" --version)" '0.4.3'
+assert_has "$("$BIN" --version)" '0.4.4'
 assert_has "$(cat .github/workflows/ci.yml)" 'make lint && make test && make plugin'
-assert_has "$(cat CHANGELOG.md)" '## 0.4.3'
+assert_has "$(cat CHANGELOG.md)" '## 0.4.4'
 assert_has "$(cat README.md)" 'custom_css'
 assert_has "$(cat README.md)" 'Shortcuts'
+
+
+# --- P32 conflict-free Ctrl+Shift+Alt defaults ---
+alt_mods_count=$(grep -c 'GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK' plugin/plugin.c || true)
+[ "$alt_mods_count" -ge 6 ] && ok || fail "expected >=6 Ctrl+Shift+Alt keybinding defaults"
+assert_has "$viewer_src" 'GDK_MOD1_MASK'
+
+# --- P33 preferences entry & theme default ---
+assert_has "$plugin_src" 'plugin->info->name = "Markdown Preview"'
+assert_has "$conf_src" 'theme=auto'
+assert_has "$(cat README.md)" 'Tools -> Plugin Manager -> Markdown Preview -> Preferences'
+
+# --- P34 Copy feedback and translations ---
+assert_has "$viewer_src" '__mdCopyLabels'
+assert_has "$viewer_src" '_("Copied!")'
+assert_has "$viewer_src" '_("Copy failed!")'
+assert_has "$(cat po/zh_CN.po)" 'msgid "Copied!"'
+assert_has "$(cat po/zh_CN.po)" 'msgid "Copy failed!"'
+
+# --- P35 Join Lines ---
+assert_has "$plugin_src" 'KB_EDITOR_JOIN_LINES'
+assert_has "$plugin_src" 'is_markdown_for_join'
+assert_has "$plugin_src" 'handle_editor_join_lines()'
+join_reg=$(awk '/KB_EDITOR_JOIN_LINES, GDK_KEY_j/,/on_kb_shortcut/' plugin/plugin.c | tr -s ' \t\n' ' ')
+assert_has "$join_reg" 'GDK_KEY_j'
+assert_has "$join_reg" 'GDK_CONTROL_MASK'
+
+# --- P36 each required new/extra language has tok-kw ---
+for pair in 'ruby:def f; end' 'kotlin:fun f() {}' 'swift:func f() {}' 'php:function f() {}' 'lua:local x = 1' 'toml:a = true' 'ini:a = yes' 'dockerfile:FROM alpine'; do
+    lg="${pair%%:*}"; sn="${pair#*:}"
+    out_l=$(printf '```%s\n%s\n```\n' "$lg" "$sn" | "$BIN")
+    assert_has "$out_l" 'class="tok-kw"'
+done
+assert_hasnt "$(printf '```lua\nlocal x = 1\n```\n\n```toml\na = true\n```\n' | "$BIN" --no-highlight)" 'tok-kw'
+
+# --- P37 reverse scroll sync ---
+assert_has "$conf_src" '"scroll_sync_back"'
+assert_has "$viewer_src" '"preview-scroll"'
+assert_has "$viewer_src" 'SCI_SETFIRSTVISIBLELINE'
+assert_has "$viewer_src" '__mdSuppressPreviewScroll'
+
+# --- P38 serve source checks + full integration test script ---
+assert_has "$(cat cli/md2html.c)" 'INADDR_LOOPBACK'
+assert_hasnt "$(cat cli/md2html.c)" 'INADDR_ANY'
+assert_has "$help_out" '--serve'
+if command -v python3 >/dev/null 2>&1; then
+    serve_out=$(python3 tests/test-serve.py "$BIN")
+    serve_n=$(printf '%s' "$serve_out" | sed -n 's/SERVE CHECKS PASSED: //p')
+    [ -n "$serve_n" ] || fail "serve test script failed"
+    pass=$((pass + serve_n))
+fi
 
 echo "BEHAVIOR SUMMARY: shell_pass=$pass core_unit_pass=$core_unit fail=0"

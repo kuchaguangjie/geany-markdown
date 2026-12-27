@@ -13,6 +13,8 @@ if [ -n "${DEMO_OUT_DIR:-}" ]; then
 else
     OUT="$(mktemp -d /tmp/geany-markdown-demo-XXXXXX)"
 fi
+DEMO_TMP=$(mktemp -d)
+trap 'rm -rf "$DEMO_TMP"' EXIT
 mkdir -p "$OUT/inputs" "$OUT/html"
 
 IN="$OUT/inputs"
@@ -65,6 +67,28 @@ First reference[^a], repeated reference[^a], second footnote[^b].
 
 [^a]: Details for note **A**.
 [^b]: Details for note B with `code`.
+EOF
+
+
+# 8. Preview search target document (search keywords for live preview bar demo)
+cat > "$IN/search-target.md" <<'EOF'
+# Search Demo Section One
+
+Alpha beta gamma. Search word: needleword here.
+
+## Search Demo Section Two
+
+Delta epsilon zeta. Another needleword appears in this section.
+
+## Search Demo Section Three
+
+End of document with unique raretoken for testing no-match vs match behavior.
+EOF
+
+# Custom CSS file to overlay via --css (equivalent to plugin custom_css)
+cat > "$IN/custom.css" <<'EOF'
+.demo-custom-banner { outline: 3px solid #c0ffee; }
+body { letter-spacing: 0.33px; }
 EOF
 
 # 7. Multi-language and multilingual code blocks
@@ -134,6 +158,11 @@ render_one code-multilang --standalone --theme light
 "$BIN" --standalone "$IN/empty.md" --out "$OUT/html/empty-out.html"
 
 # Content verification
+
+# Additional variants: custom CSS overlay, theme auto (light/dark already rendered above), search sample
+"$BIN" --standalone --css "$IN/custom.css" "$IN/tables.md" > "$OUT/html/tables-custom-css.html"
+"$BIN" --standalone --theme auto "$IN/tables.md" > "$OUT/html/theme-auto.html"
+"$BIN" --standalone --toc "$IN/search-target.md" > "$OUT/html/search-target.html"
 grep -q '<!DOCTYPE html>' "$OUT/html/empty.html"
 grep -q 'text-align: center' "$OUT/html/tables.html"
 grep -q 'text-align: right' "$OUT/html/tables.html"
@@ -153,6 +182,48 @@ for h in "$OUT/html/"*.html; do
 done
 
 count_out=$(ls -1 "$OUT/html/"*.html | wc -l | tr -d ' ')
+in_count=$(ls -1 "$IN/"*.md | wc -l | tr -d ' ')
+if [ "$count_out" -ne 13 ] || [ "$in_count" -ne 8 ]; then
+    echo "Demo count mismatch: html=$count_out md=$in_count" >&2
+    exit 1
+fi
+
+# P39 extended demo checks: custom CSS, theme three-state, search content, copy feedback, Join Lines C demo
+grep -q '#c0ffee\|letter-spacing: 0.33px' "$OUT/html/tables-custom-css.html"
+grep -q 'background-color: #ffffff' "$OUT/html/tables.html"
+grep -q 'background-color: #0d1117' "$OUT/html/tables-dark.html"
+grep -q 'background-color: #ffffff' "$OUT/html/theme-auto.html"   # CLI auto resolves to light
+grep -q 'needleword' "$OUT/html/search-target.html"
+grep -q 'Copied!' "$OUT/html/code-multilang.html"
+grep -q 'Copy failed!' "$OUT/html/code-multilang.html"
+grep -q 'code-copy-ok' "$OUT/html/code-multilang.html"
+grep -q 'md-searchbar' plugin/viewer.c
+grep -q 'mdPreviewSearchOpen' plugin/viewer.c
+
+# Join Lines live C function demo (pure libc core function)
+cat > "$DEMO_TMP/join_demo.c" <<'CEOF'
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "markdown_render.h"
+int main(void) {
+    const char *s1 = "alpha   \n   beta  ";
+    const char *s2 = "first line  \n\n  second line\n\tthird line";
+    size_t n1 = 0, n2 = 0;
+    char *j1 = md_join_lines_text(s1, strlen(s1), &n1);
+    char *j2 = md_join_lines_text(s2, strlen(s2), &n2);
+    if (!j1 || !j2) return 1;
+    printf("Join sample 1: '%s'\n", j1);
+    printf("Join sample 2: '%s'\n", j2);
+    free(j1); free(j2);
+    return (n1 > 0 && n2 > 0) ? 0 : 1;
+}
+CEOF
+${CC:-cc} -O2 -std=gnu99 -Icore -Iplugin -Ivendor/md4c "$DEMO_TMP/join_demo.c" \
+    core/markdown_render.c vendor/md4c/md4c.c vendor/md4c/md4c-html.c vendor/md4c/entity.c -o "$DEMO_TMP/join_demo"
+"$DEMO_TMP/join_demo"
+echo "Demo preview-search and code-copy features verified (plugin assets + C core output)"
+
 echo "DEMO OUT DIR: $OUT"
-echo "DEMO SUMMARY: files_rendered=$count_out fail=0 corpus_files=7"
+echo "DEMO SUMMARY: files_rendered=$count_out fail=0 corpus_files=$in_count features=11"
 echo "DEMO RESULT: PASS"

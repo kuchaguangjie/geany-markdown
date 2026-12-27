@@ -22,6 +22,7 @@ cat > "$WORK/driver.c" <<'CEOF'
 #include <stdlib.h>
 #include <string.h>
 #include "markdown_render.h"
+extern char *md_join_lines_text(const char *text, size_t len, size_t *out_len) __attribute__((weak));
 int main(void) {
     const char *a = "# Title\n\n| a | b |\n|:-|--:|\n| 1 | 2 |\n\n- [x] done\n\n[^1] ref\n\n[^1]: note\n\n```python\ndef f():\n    return 'x' # c\n```\n";
     const char *b = "# Changed\n\nHello world\n";
@@ -50,6 +51,38 @@ int main(void) {
         int n = snprintf(buf, sizeof(buf), "# Evict case %d\n", i);
         p = md_render_html(buf, (size_t)n);
         if (p) md_render_free(p);
+    }
+    if (md_join_lines_text) {
+        const char *spans[] = {
+            "", "single line", "a   \n  b", "  first\n\t second\n\nthird",
+            "   \n\t\n", "a\r\nb\r\nc", "\t\tx\ty\t\n z ",
+            "line with trailing spaces        \n    line with leading spaces",
+        };
+        for (size_t i = 0; i < sizeof(spans) / sizeof(spans[0]); i++) {
+            size_t ol = 0;
+            char *r = md_join_lines_text(spans[i], strlen(spans[i]), &ol);
+            if (r) free(r);
+        }
+        size_t zero_len = 123;
+        char *rnull = md_join_lines_text(NULL, 0, &zero_len);
+        if (rnull) free(rnull);
+        size_t dummy_len = 0;
+        char *r2 = md_join_lines_text(NULL, 5, &dummy_len);
+        if (r2) free(r2);
+        char *r3 = md_join_lines_text("abc\ndef", 7, NULL);
+        if (r3) free(r3);
+        char *bigline = (char *)malloc(2048);
+        if (bigline) {
+            memset(bigline, 'x', 2000); bigline[2000] = ' '; bigline[2001] = '\0';
+            size_t bl = strlen(bigline); bigline[bl] = '\n';
+            for (int k = 0; k < 10; k++) bigline[bl + 1 + k] = ' ';
+            size_t tot = bl + 11;
+            bigline[tot] = 'y'; bigline[tot + 1] = '\0';
+            size_t gl = 0;
+            char *rj = md_join_lines_text(bigline, strlen(bigline), &gl);
+            if (rj) free(rj);
+            free(bigline);
+        }
     }
     return 0;
 }

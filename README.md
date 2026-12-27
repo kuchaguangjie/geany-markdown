@@ -2,7 +2,7 @@
 
 A standalone-buildable Geany Markdown preview plugin (derived from the `markdown` plugin in geany-plugins 2.0). The rendering core is decoupled from GTK/Geany (pure libc) and ships with a headless CLI renderer `md2html`.
 
-- Current version: **0.4.3**
+- Current version: **0.4.4**
 - Chinese guide (the only Chinese document in this repository): [README.zh-CN.md](README.zh-CN.md)
 
 ## Feature Overview
@@ -11,13 +11,13 @@ A standalone-buildable Geany Markdown preview plugin (derived from the `markdown
 |------|----------|
 | Markdown dialect | CommonMark via vendored md4c; GFM tables (column alignment), task lists, strikethrough, permissive autolinks, footnotes with bidirectional links; `--no-gfm` switch |
 | Rendering | Heading slugs with Unicode/punctuation/emoji boundaries and global `-2/-3` dedup, TOC (configurable on/off and depth 1–6, default depth 2), YAML front matter (`title`, `toc`) |
-| Code blocks | Token highlighting (`.tok-kw`/`.tok-str`/`.tok-com` only) for 24+ language tags, language label badge, per-block Copy button (even without language tag) |
+| Code blocks | Token highlighting (`.tok-kw`/`.tok-str`/`.tok-com` only) for 24 language families / 41 fence tags, language label badge, per-block Copy button with `Copied!` / `Copy failed!` feedback |
 | Themes | `light` / `dark` / `auto` (default `auto`: follows editor background color); template/view colors never override `light`/`dark` |
-| Preview interaction | Preview keybindings via Geany Keybindings (`Ctrl+Shift+...` defaults), context menu (`Copy`, `Copy as Plain Text`, `Select All`), top search bar, clickable task checkboxes writing back to source with undo, current-section TOC highlight, link policy (`#anchor` in-page, `http(s)` external browser, relative ignored) |
-| Zoom & scroll | `Ctrl+Shift` zoom in/out/reset (range 0.5–3.0, persisted `[render] zoom`), editor-to-preview proportional scroll sync (`scroll_sync`) |
+| Preview interaction | Conflict-free preview keybindings via Geany Keybindings (`Ctrl+Shift+Alt+...` defaults), context menu (`Copy`, `Copy as Plain Text`, `Select All`), top search bar, clickable task checkboxes writing back to source with undo, current-section TOC highlight, link policy (`#anchor` in-page, `http(s)` external browser, relative ignored) |
+| Zoom & scroll | `Ctrl+Shift+Alt` zoom in/out/reset (range 0.5–3.0, persisted `[render] zoom`), bidirectional scroll sync (editor ↔ preview, configurable, loop-safe) |
 | Customization & export | User custom CSS file overlay (`custom_css`), font/color/template preferences, `Export Markdown as HTML...` consistent with `md2html --standalone` (+ `--css` and TOC options) |
 | Tools menu | `Export Markdown as HTML...`, `Refresh Markdown Preview`, `Toggle Preview Position (Sidebar / Message Window)` — all bindable in Geany Keybindings |
-| Performance & tooling | Core LRU render cache, O(1) slug dedup, `make lint`, `make test`, `make bench`, `make demo`, `make dist`, `make verify`, `make coverage`, gettext i18n |
+| Performance & tooling | Core LRU render cache, O(1) slug dedup, `md2html --serve PORT` loopback auto-reload server, Markdown Join Lines (`Ctrl+J`), `make lint`, `make test`, `make bench`, `make demo`, `make dist`, `make verify`, `make coverage`, gettext i18n |
 
 ## Directory Layout
 
@@ -44,13 +44,13 @@ LICENSE        GPL-2.0 license (kept from upstream geany-plugins markdown plugin
 |--------|--------------|
 | `make` / `make all` | Builds `bin/md2html` |
 | `make lint` | Runs `gcc -std=gnu99 -fsyntax-only -Wall -Wextra -Wpedantic -Werror` on `core/` and `cli/`, and also on `plugin/*.c` when GTK3/WebKitGTK 4.1/Geany dev packages are present |
-| `make test` | Runs `make lint` first, then `tests/run-tests.sh` (goldens, CLI flags, packaging, gettext, and P1–P30 invariants) |
+| `make test` | Runs `make lint` first, then `tests/run-tests.sh` (goldens, CLI flags, packaging, gettext, and P1–P38 invariants) |
 | `make plugin` | Builds `build/markdown.so` |
 | `make translations` | Compiles `po/*.po` with `msgfmt` into `locale/<lang>/LC_MESSAGES/geany-markdown.mo` |
 | `make bench` | Generates ~1 MB / 2000-heading documents (unique and duplicate titles), times cold render (< 1.5 s asserted) and verifies cache behavior/speedup |
-| `make demo` | Renders sample corpus (empty, ~1 MB large, 2000 headings, aligned tables, task lists, footnotes, polyglot code) to a temp dir and prints summary |
-| `make dist` | Builds `geany-markdown-0.4.3.tar.gz` source package excluding `bin/`, `build/`, `.git` (verifies archive contents; `DIST_DIR=...` overrides output dir) |
-| `make verify` | Runs full acceptance twice from scratch in separate temp dirs (lint, build, test, P19–P30 behavior checks, bench, demo, dist tarball build) and asserts identical deterministic summaries |
+| `make demo` | Renders 8-file sample corpus (empty, ~1 MB large, 2000 headings, aligned tables, tasks, footnotes, polyglot code, search sample) into 13 HTML outputs (including custom CSS, light/dark/auto themes, no-highlight, `--out`) to a temp dir, runs a live C Join Lines demo, and prints summary |
+| `make dist` | Builds `geany-markdown-0.4.4.tar.gz` source package excluding `bin/`, `build/`, `.git` (verifies archive contents; `DIST_DIR=...` overrides output dir) |
+| `make verify` | Runs full acceptance twice from scratch in separate temp dirs (lint, build, test incl. serve integration, P19–P38 behavior checks, bench, extended demo, dist tarball build, gettext translations) and asserts identical deterministic summaries |
 | `make coverage` | Compiles core with `--coverage` and prints gcov line coverage of `core/markdown_render.c` |
 
 ## Installation
@@ -101,6 +101,15 @@ make uninstall PREFIX=~/.local                      # only deletes the .so file
 
 `custom_plugin_path` is kept on uninstall because the directory may host other custom plugins. Timestamped `.bak.*` backups remain next to originals.
 
+### Opening Plugin Preferences (entry path)
+
+The plugin's own preferences dialog opens from **`Tools -> Plugin Manager -> Markdown Preview -> Preferences`** (in Geany menu notation: `Tools → Plugin Manager → Markdown Preview → Preferences`):
+1. Open `Tools` → `Plugin Manager` (Geany's plugin manager dialog).
+2. Select **`Markdown Preview`** in the plugin list (the plugin's display name is `Markdown Preview`; its binary module file is `markdown.so`).
+3. Click the **`Preferences`** button at the bottom of the Plugin Manager dialog.
+
+That opens this plugin's own preferences dialog (Position, fonts, colors, template, Theme `Light` / `Dark` / `Follow editor`, GFM, Allow HTML, Scroll Sync, Show TOC, TOC depth, Zoom, Custom CSS with Clear button, and Preview Scroll Sync). Clicking **OK** or **Apply** writes all settings to `markdown.conf` immediately and refreshes the preview right away. The `theme` setting defaults to `auto` (`Follow editor`); `md2html --theme` likewise accepts `light`, `dark`, or `auto` (on CLI `auto` maps to light).
+
 ### How to verify the plugin loaded
 
 1. **Fully quit Geany** (`File -> Quit`, verify `pgrep geany` is empty) and start it again.
@@ -110,30 +119,44 @@ make uninstall PREFIX=~/.local                      # only deletes the .so file
 
 ## Keyboard Shortcuts
 
-Preview shortcuts are registered as **Geany plugin keybindings**, so they are processed before Geany's main-window plain-Ctrl accelerators and can be rebound by the user in **Edit → Preferences → Keybindings** (entries prefixed with `Markdown Preview:`). All legacy non-Shift preview shortcuts have been **removed**.
+Preview shortcuts are registered as **Geany plugin keybindings** via `keybindings_register_plugin`, so they are handled through Geany's keybinding dispatcher and can be rebound by users. **Defaults use the `Ctrl+Shift+Alt` family** because real Geany 2.0 testing showed plain `Ctrl` and even `Ctrl+Shift` defaults conflict with factory bindings (for example `Ctrl+Shift+C` was intercepted by Geany's built-in binding; `Ctrl+Shift+F` is Find in Files). All legacy non-Shift (and non-Alt Ctrl+Shift) preview defaults have been removed.
 
-| Action | Default shortcut | Geany keybinding name / label | Scope |
+| Action | Default shortcut | Geany keybinding name / label | Notes |
 |--------|------------------|-------------------------------|-------|
-| Copy selected preview text | `Ctrl+Shift+C` | `markdown_preview_copy` — `Markdown Preview: Copy selection` | Preview copy action (works via keybinding even when inner widget holds focus) |
-| Select all preview text | `Ctrl+Shift+A` | `markdown_preview_select_all` — `Markdown Preview: Select all` | Preview select-all action |
-| Zoom preview in (+0.1) | `Ctrl+Shift++` (`Ctrl+Shift` with `+`/`=`) | `markdown_preview_zoom_in` — `Markdown Preview: Zoom in` | Preview zoom, range 0.5–3.0 |
-| Zoom preview out (-0.1) | `Ctrl+Shift+-` | `markdown_preview_zoom_out` — `Markdown Preview: Zoom out` | Preview zoom, range 0.5–3.0 |
-| Reset zoom to 1:1 (`1.0`) | `Ctrl+Shift+0` | `markdown_preview_zoom_reset` — `Markdown Preview: Reset zoom to 1:1` | Preview zoom reset |
-| Open preview search bar | `Ctrl+Shift+F` | `markdown_preview_search` — `Markdown Preview: Search preview` | Opens in-preview top search bar |
-| Refresh preview (Tools menu) | Unassigned by default (user-bindable) | `markdown_preview_menu_refresh` — `Markdown Preview: Refresh preview` | Refreshes preview immediately |
+| Copy selected preview text | **`Ctrl+Shift+Alt+C`** | `markdown_preview_copy` — `Markdown Preview: Copy selection` | Works out of the box without factory conflict; copies to system clipboard |
+| Select all preview text | **`Ctrl+Shift+Alt+A`** | `markdown_preview_select_all` — `Markdown Preview: Select all` | Selects all preview content |
+| Zoom preview in (+0.1) | **`Ctrl+Shift+Alt++`** (Ctrl+Shift+Alt with `+`/`=`) | `markdown_preview_zoom_in` — `Markdown Preview: Zoom in` | Preview zoom, range 0.5–3.0 |
+| Zoom preview out (-0.1) | **`Ctrl+Shift+Alt+-`** | `markdown_preview_zoom_out` — `Markdown Preview: Zoom out` | Preview zoom, range 0.5–3.0 |
+| Reset zoom to 1:1 (`1.0`) | **`Ctrl+Shift+Alt+0`** | `markdown_preview_zoom_reset` — `Markdown Preview: Reset zoom to 1:1` | Preview zoom reset |
+| Open preview search bar | **`Ctrl+Shift+Alt+F`** | `markdown_preview_search` — `Markdown Preview: Search preview` | `Ctrl+Shift+F` is Geany Find in Files, hence Alt added |
+| Editor Join Lines (Markdown only) | **`Ctrl+J`** | `markdown_editor_join_lines` — `Markdown Preview: Join Lines` | Only intercepts `.md` / `.markdown` documents; returns FALSE for others so Geany's default Join Lines still runs |
+| Refresh preview (Tools menu) | Unassigned by default (user-bindable) | `markdown_preview_menu_refresh` — `Markdown Preview: Refresh preview` | Refresh via Tools menu works immediately |
 | Toggle preview position (Tools menu) | Unassigned by default (user-bindable) | `markdown_preview_menu_toggle_pos` — `Markdown Preview: Toggle position` | Switches Sidebar ↔ Message Window and saves config |
 
-Editor shortcuts (`Ctrl+C`, `Ctrl+A`, `Ctrl+0`, `Ctrl+-`, `Ctrl+F`, etc.) are unchanged and belong entirely to Geany/the editor.
+Editor shortcuts (`Ctrl+C`, `Ctrl+A`, `Ctrl+0`, `Ctrl+-`, `Ctrl+F`, etc.) are unchanged and belong to Geany/the editor. The `Ctrl+J` default intentionally matches Geany's Join Lines shortcut because the plugin extends Join Lines for Markdown while delegating back to Geany for non-Markdown buffers (see below).
 
-**Inside the preview search bar**: `Enter` jumps to next match, `Shift+Enter` jumps to previous match, `Esc` closes the bar and removes all search highlights. These keys stop propagation inside the search input so they never trigger editor actions.
+### Conflict-free default rationale
 
-### Manual shortcut verification on a desktop session
+- `Ctrl+Shift+C` conflicted with a Geany 2.0 factory binding (user had to press Ctrl+Shift+Alt+C manually to make copy work), so Copy now defaults directly to **`Ctrl+Shift+Alt+C`**.
+- `Ctrl+Shift+F` is Geany's factory Find in Files, so Preview Search defaults to **`Ctrl+Shift+Alt+F`**.
+- Geany 2.0 factory keybindings use almost exclusively single-modifier or Ctrl+Shift combos; the `Ctrl+Shift+Alt` three-modifier family leaves all six preview actions conflict-free out of the box on a fresh Geany 2.0 configuration without manual rebinding.
 
-1. Install with `./install.sh --prefix ~/.local` and fully quit and restart Geany.
-2. In Geany `Edit -> Preferences -> Keybindings`, find the `Markdown Preview: ...` entries and optionally customize keys.
-3. Drag-select text in preview, press `Ctrl+Shift+C` (or your rebound copy key), then in a terminal run `xclip -o -selection clipboard` — it outputs the selected text.
-4. Press `Ctrl+Shift+A` then `Ctrl+Shift+C` — `xclip -o -selection clipboard` outputs the whole preview text.
-5. In the editor press `Ctrl+C` — editor copy still works normally.
+### How to change shortcuts when a conflict happens
+
+1. In Geany open **`Edit -> Preferences`** and switch to the **`Keybindings`** tab (this is distinct from plugin options, which are in `Tools -> Plugin Manager -> Markdown Preview -> Preferences`).
+2. Search or scroll for entries starting with **`Markdown Preview:`** (e.g. `Markdown Preview: Copy selection`, `Markdown Preview: Join Lines`).
+3. Double-click (or click) the shortcut column for the entry and press your desired key combination (pick one with no warning of an existing Geany binding).
+4. Click **OK** or **Apply**. Geany saves your custom binding in its own keybindings configuration, overriding the plugin's default immediately. Repeat or reset if any local keymap/plugin still grabs the combo.
+
+**Inside the preview search bar**: `Enter` jumps to next match, `Shift+Enter` jumps to previous match, `Esc` closes the bar and removes all search highlights (handled inside the input with `stopPropagation()` so editor find keys never trigger).
+
+### Desktop manual verification of default shortcuts (fresh config)
+
+1. Install with `./install.sh --prefix ~/.local` and **fully quit and restart Geany**.
+2. Without changing any settings, drag-select text in the preview, press **`Ctrl+Shift+Alt+C`**, then in a terminal run:
+   `xclip -o -selection clipboard` — it must print the selected preview text.
+3. Press **`Ctrl+Shift+Alt+A`** then **`Ctrl+Shift+Alt+C`** — `xclip -o -selection clipboard` prints the whole preview text.
+4. Click in the editor and press `Ctrl+C` — editor copy still works normally.
 
 ## Plugin Tools Menu and Context Menu
 
@@ -164,7 +187,7 @@ Editor shortcuts (`Ctrl+C`, `Ctrl+A`, `Ctrl+0`, `Ctrl+-`, `Ctrl+F`, etc.) are un
 ```
 md2html [--standalone] [--template FILE] [--title TITLE] [--theme light|dark|auto]
         [--css FILE] [--toc | --no-toc] [--toc-depth N] [--no-gfm] [--allow-html]
-        [--no-highlight] [--out FILE] [--watch] [--version] [--help] [FILE]
+        [--no-highlight] [--out FILE] [--watch] [--serve PORT] [--version] [--help] [FILE]
 ```
 
 | Option | Description | Default |
@@ -182,6 +205,7 @@ md2html [--standalone] [--template FILE] [--title TITLE] [--theme light|dark|aut
 | `--no-highlight` | Disable `.tok-*` spans (keeps labels, Copy buttons, `language-*` class) | highlight on |
 | `--out FILE` | Write output to file (byte-identical to stdout mode) | stdout |
 | `--watch` | Render immediately, then poll mtime every 500ms and re-render on change (uses core cache — touching mtime without content change is a cache hit) | off |
+| `--serve PORT` | Loopback HTTP preview server on `http://127.0.0.1:PORT/` with auto-reload (requires `FILE`) | off |
 | `--version` / `-h` / `--help` | Version / English help | — |
 
 Exit codes: `0` success, `1` I/O/render error, `2` invalid arguments.
@@ -198,8 +222,8 @@ Exit codes: `0` success, `1` I/O/render error, `2` invalid arguments.
 - **Heading slugs**: Lowercase ASCII, keep non-ASCII letters, collapse spaces/`-`/`_` to `-`; pure punctuation (incl. fullwidth) or pure emoji → `section`. Duplicates get `-2`, `-3` globally without colliding with literal `section-2`. Headings with existing `id` attributes are left unchanged. Slug set uses an open-addressing hash map with next-suffix tracking so thousands of repeated titles dedup in O(n).
 - **TOC**: Default depth is **2** (`toc_depth` default `2`, `toc` default `true`). Headings deeper than `toc_depth` still get `id` but not TOC entries. `toc=false` or `--no-toc` (`MD_OPT_NO_TOC`) empties `@@toc@@` and also disables body `[TOC]` expansion. Explicit `toc_depth=N` from older configs is honored; out-of-range values fall back to `2`.
 - **YAML front matter**: Leading standalone `---` plus closing `---` or `...` line: stripped from body, parses `title` (HTML-escaped into `<title>`/`@@title@@`, `--title` takes precedence) and `toc` boolean. Unclosed `---` renders as ordinary Markdown.
-- **Code highlighting languages** (`.tok-kw`/`.tok-str`/`.tok-com` only):
-  `c`/`h`, `cpp`/`c++`/`cc`/`cxx`, `go`, `python`/`py`, `js`/`javascript`, `ts`/`typescript`, `json`, `bash`/`sh`/`shell`, `rust`/`rs`, `java`, `css`, `sql`, `yaml`/`yml`, `xml`, `html`/`htm`, `diff`/`patch`, `markdown`/`md`, plus `ruby`/`rb`, `kotlin`, `swift`, `php`.
+- **Code highlighting languages** (`.tok-kw`/`.tok-str`/`.tok-com` only; 24 language families / 41 fence tags):
+  `c`/`h`, `cpp`/`c++`/`cc`/`cxx`, `go`, `python`/`py`, `js`/`javascript`, `ts`/`typescript`, `json`, `bash`/`sh`/`shell`, `rust`/`rs`, `java`, `css`, `sql`, `yaml`/`yml`, `xml`, `html`/`htm`, `diff`/`patch`, `markdown`/`md`, `ruby`/`rb`, `kotlin`, `swift`, `php`, and (P36) **`lua`, `toml`, `ini`, `dockerfile`/`docker`** (Docker instructions case-insensitive; Lua supports both `--` line comments and `--[[ ... ]]` block comments, block checked before line). `--no-highlight` disables all token spans for all languages.
 - **Code block structure (P18/P23)**:
   - Labeled: `<div class="code-block"><div class="code-lang">python</div><pre><code class="language-python">...</code></pre><button type="button" class="code-copy-btn">Copy</button></div>`
   - Unlabeled: `<div class="code-block"><pre><code>...</code></pre><button ...>Copy</button></div>` — has Copy button and wrapper but **no** `code-lang` label.
@@ -207,9 +231,71 @@ Exit codes: `0` success, `1` I/O/render error, `2` invalid arguments.
 
 ## Preview Interactive Features (P22, P24, P25)
 
-- **Preview search (P22)**: Open via `Ctrl+Shift+F` (`Markdown Preview: Search preview` keybinding). A fixed top bar with input, count label and `Previous` / `Next` / `Close` buttons appears inside the preview. Typing searches immediately and wraps matches in `<mark class="md-search-hit">` (skipping script/style/bar itself), highlighting the current match with `.md-search-current` and scrolling it into view. `Enter` → next, `Shift+Enter` → previous, `Esc` → close bar and clear all `<mark>` highlights and body padding. When query is non-empty with 0 matches, bar gets `.md-search-nomatch` (red input background/border and red `0 / 0` count). Preview search keys stop propagation so editor search never fires. Interactive bar is not added to exported HTML.
+- **Preview search (P22)**: Open via `Ctrl+Shift+Alt+F` (`Markdown Preview: Search preview` keybinding). A fixed top bar with input, count label and `Previous` / `Next` / `Close` buttons appears inside the preview. Typing searches immediately and wraps matches in `<mark class="md-search-hit">` (skipping script/style/bar itself), highlighting the current match with `.md-search-current` and scrolling it into view. `Enter` → next, `Shift+Enter` → previous, `Esc` → close bar and clear all `<mark>` highlights and body padding. When query is non-empty with 0 matches, bar gets `.md-search-nomatch` (red input background/border and red `0 / 0` count). Preview search keys stop propagation so editor search never fires. Interactive bar is not added to exported HTML.
 - **Task list checkbox writeback (P24)**: Preview script removes `disabled` from GFM task checkboxes, assigns sequential task indices, and on `change` sends `{cmd:"task", index, checked}` over the native WebKit script message bridge (`mdBridge`). The plugin finds the `index`-th GFM task line (`- [ ]`, `* [x]`, `+ [X]` etc.) in the current Markdown editor buffer, replaces just the inner character with `x` or space inside a Scintilla undo group (`SCI_BEGINUNDOACTION` ... `SCI_ENDUNDOACTION` with `SCI_SETTARGETSTART`/`SCI_SETTARGETEND`/`SCI_REPLACETARGET`, so a single editor Ctrl+Z undoes it without moving the cursor), then refreshes preview immediately. If document is invalid/non-Markdown or the index can no longer be located (document edited since preview), the message is ignored safely without modifying text or crashing. CLI/static export output keeps static checkboxes without bridge scripts.
 - **Current section highlight (P25)**: Preview script tracks `h1`–`h6` headings with `id` referenced by `nav.toc a[href^="#"]` and, on `scroll` (requestAnimationFrame-throttled), adds `.md-toc-active` (bold, underlined, translucent highlight background styled to work on both light and dark themes) to the current section's TOC link. Clicking a TOC link highlights it immediately and navigates in-page via the `#anchor` policy handler without page reload.
+
+## Code Block Copy Button and Feedback (P34)
+
+- Every code block has a `Copy` button at its top-right, including blocks without a language label.
+- Clicking it puts the exact plain code text (read from `<pre>`/`<code>` text content, never including button labels) onto the system clipboard. In plugin preview the button posts `{cmd:'copy', text}` to the native `mdBridge` script-message handler which calls `gtk_clipboard_set_text(..., GDK_SELECTION_CLIPBOARD)` synchronously; the script also runs a DOM clipboard fallback and Clipboard API fallback so copy succeeds even if one path is restricted.
+- Immediate visual feedback on the clicked button:
+  - **Success**: button label changes to **`Copied!`** with a green `.code-copy-ok` theme style and reverts to its original label after **~2 seconds** (2000 ms timer, restarted on repeated clicks).
+  - **Failure**: if neither the native bridge nor the browser clipboard paths succeed, the button shows **`Copy failed!`** with a red `.code-copy-err` style for ~2 seconds before reverting (async Clipboard API rejections also trigger this failure state).
+- Feedback labels are translatable via `_()` in the plugin (`window.__mdCopyLabels` is injected into preview HTML from `_("Copy")`, `_("Copied!")`, `_("Copy failed!")`); translations live in `po/zh_CN.po` (Simplified Chinese translations for `Copied!` and `Copy failed!` in `po/zh_CN.po`). Initial button label in preview is localized too. Works with or without `--no-highlight` and on unlabeled blocks.
+
+## Editor Join Lines (`Ctrl+J`, P35)
+
+Registered as a Geany plugin keybinding (`markdown_editor_join_lines`, label `Markdown Preview: Join Lines`, default **`Ctrl+J`**, user-rebindable in Geany Keybindings).
+
+### Scope (strictly Markdown only)
+
+- Active only on Markdown documents: filename ending in `.md` or `.markdown` (case-insensitive) or unnamed buffer with `Markdown` filetype.
+- For any other file type (for example `.py`, `.txt` with non-Markdown filetype), the keybinding callback returns `FALSE` **without modifying editor content**, so Geany's default `Ctrl+J` / Join Lines behavior continues unchanged. `Ctrl+J` is chosen as default because Geany's own factory binding on `Ctrl+J` is Join Lines itself (same feature family); if you rebind or prefer another combo you can change it in Keybindings.
+
+### Line-joining rules and edge cases
+
+The pure libc helper `md_join_lines_text` in `core/` performs the text joining; `plugin.c` applies the result over full lines via Scintilla target replacement inside a single undo group (`SCI_BEGINUNDOACTION` ... `SCI_ENDUNDOACTION`), so one editor `Ctrl+Z` undoes the whole join.
+
+- **No selection**: merges the current line with the next line. Trailing spaces/tabs of the current line are removed; leading and trailing spaces/tabs of the next line are trimmed; the non-empty pieces are joined with **exactly one space** between them. Leading indentation of the **first** line is preserved. The newline between them collapses, while the newline after the second line is preserved.
+- **Selection present**: merges the whole lines covered by the selection into one line (same trim and single-space rules). Specifically, lines run from the line containing the first selected byte to the line containing the last selected byte (`sel_end - 1`). **Selection ending at the start of the next line**: that next line is **not** included (because `sel_end - 1` is the preceding newline on the previous line). Partial text at line ends is not split — the full touched lines are joined and surrounding lines stay intact with their newlines. The cursor is placed at the end of the joined line.
+- **Blank lines**: lines that are empty or contain only spaces/tabs contribute no text and no extra spaces (multiple blank lines collapse cleanly without leaving double spaces). If **all** joined lines are blank, the result is a single empty line (`""`).
+- **Last line**: with no selection on the last line of the document there is no next line to join — nothing is modified (safe no-op, preview not dirtied unnecessarily).
+- **Undo**: the replacement runs inside one Scintilla undo action; `Ctrl+Z` in the editor restores all original line breaks and spacing in a single step.
+
+Examples:
+
+```
+Input "line one   \n  line two\nline three\n" (no selection on line 1) -> "line one line two\nline three\n"
+Selection covering "beta\ngamma" in "alpha\nbeta\ngamma\ndelta\n"     -> "alpha\nbeta gamma\ndelta\n"
+```
+
+## Bidirectional Scroll Synchronization (P37)
+
+- Existing **editor → preview** sync is preserved (`[render] scroll_sync`, default `true`): editor scroll/cursor UI updates map first visible line / total lines to `window.scrollTo` in preview.
+- New **preview → editor** sync (`[render] scroll_sync_back`, default **`true`**; also toggled by Preferences `Preview Scroll Sync` checkbox):
+  - Preview's `scroll` listener posts `{cmd:'preview-scroll', ratio}` (ratio clamped to `[0,1]`, throttled in JS to ~90 ms) through `mdBridge`.
+  - On the C side (`handle_preview_scroll_to_editor`), `ratio` maps proportionally to editor document line `round(ratio * (line_count - 1))` and scrolls the editor with `SCI_SETFIRSTVISIBLELINE` (converting via `SCI_VISIBLEFROMDOCLINE` where available). Non-Markdown or missing `sci` is ignored.
+- **Mutual anti-fighting (no feedback loops)**:
+  1. Programmatic editor → preview `window.scrollTo` sets JS `window.__mdSuppressPreviewScroll = true` for 150 ms (`setTimeout` reset) and the preview scroll listener ignores scroll events during that flag.
+  2. C tracks monotonic timestamps: reverse bridge events arriving within **200 ms** after a programmatic preview scroll are ignored; reverse updates are throttled to at most one per **60 ms**; if target line is already within **±1 line** of the editor's current first visible line, no editor scroll is issued.
+  3. After a preview → editor scroll, editor → preview JS sync is suppressed for **150 ms** so editor `SCN_UPDATEUI` generated by our own `SCI_SETFIRSTVISIBLELINE` cannot yank preview back.
+
+## Local Preview Server (`md2html --serve PORT`, P38)
+
+```bash
+md2html --serve 8080 notes.md
+md2html --serve 8080 --theme dark --toc notes.md
+```
+
+- **Loopback only**: binds strictly to `127.0.0.1` (`INADDR_LOOPBACK` via `htons`/`htonl`), never wildcard interfaces. Uses only libc/POSIX sockets and standard library headers (no third-party HTTP library, no network access to outside hosts).
+- **Requires an input `FILE`**: `md2html --serve PORT` without `FILE`, invalid port (non-integer, `<1`, `>65535`), or combining with `--out` / `--watch` exits with code `2` and a stderr message.
+- **Prints access address**: prints `Serving on http://127.0.0.1:PORT/` to stdout (flushed immediately).
+- **Root URL `/`**: returns HTTP `200` with `Content-Type: text/html; charset=utf-8` and the **full standalone HTML document** (`md_render_document_ex` output — `<!DOCTYPE html>` full page). The file is re-read on every request so edits are reflected immediately on next fetch.
+- **Auto-refresh on file change**: server injects a small script into served HTML that polls `/__md_version` (plain-text content FNV hash token) via `XMLHttpRequest` every ~700 ms and reloads the page when the token changes (initial version embedded in script matches served content to avoid immediate reload loops). Also serves `/__md_version` directly for tests/tools; `Cache-Control: no-store` and `Connection: close` headers prevent stale caching. Unknown paths return `404`, non-GET/HEAD return `405`.
+- **Port occupied**: `bind` failure (e.g. another server already listening on that port — `SO_REUSEADDR` does not allow two active listeners) prints `cannot bind to 127.0.0.1:PORT: ...` to stderr and **exits non-zero (code 1)**.
+- **`Ctrl+C` clean exit**: `SIGINT` and `SIGTERM` handlers only set a `volatile sig_atomic_t` flag; the server's `select()` loop wakes within at most 200 ms, exits cleanly and returns **exit code 0**. `SIGPIPE` is ignored and socket send uses `MSG_NOSIGNAL` (where available) plus 2s send/receive timeouts so closed browser connections never crash or hang the server.
+- Test script `tests/test-serve.py` automates startup, HTTP assertions before/after file edit, version-token change, 404 handling, occupied-port non-zero exit, argument exit codes and `SIGINT` clean exit 0 (with process cleanup guaranteed in `finally`).
 
 ## Link Behavior (P14)
 
@@ -242,8 +328,9 @@ Located at `<geany configdir>/plugins/markdown/markdown.conf`. Missing `[render]
 | `[render]` | `toc_depth` | int `1`–`6` | `2` | TOC max depth (explicit values in existing configs honored; invalid falls back to 2) |
 | `[render]` | `zoom` | float `0.5`–`3.0` | `1.0` | Preview zoom level |
 | `[render]` | `custom_css` | path | `""` (empty) | User CSS file layered over preview and export |
+| `[render]` | `scroll_sync_back` | bool | `true` | Preview → editor scroll sync (`Preview Scroll Sync` checkbox) |
 
-All preferences rows in order: Position, Font, Code Font, BG Color, FG Color, Template, Theme (`Light`/`Dark`/`Follow editor`), GFM, Allow HTML, Scroll Sync, Show TOC, TOC depth, Zoom, Custom CSS (file chooser + `Clear`). OK/Apply writes to keyfile and saves `markdown.conf` immediately.
+All preferences rows in order: Position, Font, Code Font, BG Color, FG Color, Template, Theme (`Light`/`Dark`/`Follow editor`), GFM, Allow HTML, Scroll Sync, Show TOC, TOC depth, Zoom, Custom CSS (file chooser + `Clear`), Preview Scroll Sync (reverse scroll checkbox). OK/Apply writes to keyfile and saves `markdown.conf` immediately and updates preview.
 
 ## Translations / Switching UI Language (gettext)
 
@@ -269,7 +356,7 @@ GEANY_MARKDOWN_LOCALEDIR=/custom/locale LANGUAGE=zh_CN LC_ALL=C.UTF-8 geany
 
 - **Plugin not loaded after install (`session.conf` override)**: Geany writes its in-memory `[plugins]` to `session.conf` on exit, which overrides `geany.conf` on next start. **Fully quit Geany first** (`pgrep geany` empty), re-run `./install.sh --prefix <prefix>` (or edit `[plugins]` in both files), then start Geany.
 - **Updated `.so` behaves like old version**: Plugin is marked resident (`plugin_module_make_resident`) to protect GTypes — toggling in Plugin Manager does not reload binary. Fully quit and restart Geany process.
-- **Preview copy/zoom shortcut did nothing**: Do not use old plain `Ctrl+C` / `Ctrl+A` / `Ctrl+0` for preview — those belong to Geany/editor. Use `Ctrl+Shift+C`, `Ctrl+Shift+A`, `Ctrl+Shift+0` (or your customized bindings in `Edit -> Preferences -> Keybindings` under `Markdown Preview: ...`).
+- **Preview copy/zoom shortcut did nothing**: Use the `Ctrl+Shift+Alt` defaults (`Ctrl+Shift+Alt+C` for copy, `Ctrl+Shift+Alt+A` for select all, etc.) — plain Ctrl and plain Ctrl+Shift defaults were removed because Geany grabs them. If you customized a binding, check `Edit -> Preferences -> Keybindings` for `Markdown Preview:` entries.
 - **Shortcut conflicts with another plugin**: Open Geany Keybindings preferences and rebind the `Markdown Preview: ...` entry to an unused combination; changes apply through Geany's keybinding system.
 - **Theme background looks wrong (`auto`)**: `auto` follows editor background brightness; set `theme=light` or `theme=dark` (or pick `Light`/`Dark` in preferences) to force explicit theme colors. If custom CSS sets body colors, remember `custom_css` is layered last by design.
 - **Checkbox click did not change source**: Task toggle requires the active editor document to be a saved/buffer Markdown document and the same task line still present. If the document was edited so the task ordinal no longer matches, the click is safely ignored.
@@ -280,7 +367,7 @@ GEANY_MARKDOWN_LOCALEDIR=/custom/locale LANGUAGE=zh_CN LC_ALL=C.UTF-8 geany
 
 ## Tests and CI
 
-- Golden cases: 26 `.md` + `.html` pairs in `tests/cases/` (original 12 kept; expected HTML synced only for specified behavior changes). `tests/run-tests.sh` runs golden byte comparisons, CLI flags and exit codes, idempotency, cache and benchmark checks, slug/TOC/front matter rules, packaging in isolated fake-home temp dirs, gettext `msgfmt` and `.mo` translation/fallback tests, P19–P30 source and behavior invariants, and `tests/verify-behavior.sh`.
+- Golden cases: 27 `.md` + `.html` pairs in `tests/cases/` (original 12 kept; expected HTML synced only for specified behavior changes). `tests/run-tests.sh` runs golden byte comparisons, CLI flags and exit codes, idempotency, cache and benchmark checks, slug/TOC/front matter rules, packaging in isolated fake-home temp dirs, gettext `msgfmt` and `.mo` translation/fallback tests, P19–P30 source and behavior invariants, and `tests/verify-behavior.sh`.
 - `docs/VERIFICATION.md` records real verification commands and outputs, before/after `make test` pass counts, core line coverage before/after (`gcov`), and the four grouped commits with pre-commit `make lint` and `make test` checks.
 - CI (`.github/workflows/ci.yml`) on `ubuntu-latest`: `core-cli-no-gtk` runs without GTK (`make lint`, `make`, `make test`); `plugin-with-gtk` installs GTK3/WebKitGTK 4.1/Geany dev packages and runs `make lint && make test && make plugin` (plus `make translations`).
 

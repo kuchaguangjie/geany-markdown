@@ -3,7 +3,7 @@ PKG_CONFIG ?= pkg-config
 CFLAGS ?= -O2 -g -std=gnu99 -Wall -Wextra
 CPPFLAGS += -Icore -Ivendor/md4c -Iplugin
 
-VERSION ?= 0.4.3
+VERSION ?= 0.4.4
 PREFIX ?= /usr/local
 DESTDIR ?=
 plugindir = $(DESTDIR)$(PREFIX)/lib/geany/plugins
@@ -37,7 +37,7 @@ lint:
 	$(LINT_CC) $(CPPFLAGS) -std=gnu99 $(LINT_FLAGS) $(LINT_CORE_CLI)
 	@if $(PKG_CONFIG) --exists gtk+-3.0 webkit2gtk-4.1 geany 2>/dev/null; then \
 		echo "GTK/WebKit/Geany dev packages found: linting plugin/"; \
-		$(LINT_CC) $(CPPFLAGS) $$($(PKG_CONFIG) --cflags gtk+-3.0 webkit2gtk-4.1 geany | sed 's/-I/-isystem /g') -std=gnu99 $(LINT_FLAGS) -Wno-error=deprecated-declarations $(LINT_PLUGIN) || exit 1; \
+		$(LINT_CC) $(CPPFLAGS) $$($(PKG_CONFIG) --cflags gtk+-3.0 webkit2gtk-4.1 geany | sed "s/-I/-isystem /g") -std=gnu99 $(LINT_FLAGS) -Wno-error=deprecated-declarations $(LINT_PLUGIN) || exit 1; \
 	else \
 		echo "GTK/WebKit/Geany dev packages not found: skipping plugin lint (core/cli lint passed)"; \
 	fi

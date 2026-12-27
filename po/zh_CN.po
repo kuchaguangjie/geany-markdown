@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: geany-markdown 0.4.3\n"
+"Project-Id-Version: geany-markdown 0.4.4\n"
 "Report-Msgid-Bugs-To: \n"
 "Last-Translator: geany-markdown maintainers <maintainers@example.org>\n"
 "PO-Revision-Date: 2026-12-28 12:00+0000\n"
@@ -31,6 +31,9 @@ msgstr "Markdown 预览：缩放复位 1:1"
 
 msgid "Markdown Preview: Search preview"
 msgstr "Markdown 预览：搜索预览"
+
+msgid "Markdown Preview: Join Lines"
+msgstr "Markdown 预览：合并行（Join Lines）"
 
 msgid "Markdown Preview: Refresh preview"
 msgstr "Markdown 预览：刷新预览"
@@ -152,6 +155,12 @@ msgstr "选择自定义 CSS 文件"
 msgid "Clear"
 msgstr "清空"
 
+msgid "Preview Scroll Sync:"
+msgstr "预览滚动同步："
+
+msgid "Sync editor scroll when preview scrolls"
+msgstr "预览滚动时同步编辑器滚动位置"
+
 msgid "Copy"
 msgstr "复制"
 
@@ -172,3 +181,9 @@ msgstr "下一个"
 
 msgid "Close"
 msgstr "关闭"
+
+msgid "Copied!"
+msgstr "已复制！"
+
+msgid "Copy failed!"
+msgstr "复制失败！"

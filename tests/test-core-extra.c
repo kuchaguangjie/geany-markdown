@@ -204,6 +204,63 @@ int main(int argc, char **argv)
     free(toc2);
     md_render_cache_clear();
 
+
+    /* --- P34 Copy button feedback strings & styles --- */
+    char *cb_html = md_render_html("```python\nx = 1\n```\n", strlen("```python\nx = 1\n```\n"));
+    CHECK(cb_html && strstr(cb_html, "Copied!") != NULL && strstr(cb_html, "Copy failed!") != NULL,
+          "P34: copy script contains Copied! and Copy failed! labels");
+    CHECK(cb_html && strstr(cb_html, "code-copy-ok") != NULL && strstr(cb_html, "code-copy-err") != NULL,
+          "P34: copy script has success and error feedback classes");
+    md_render_free(cb_html);
+    const char *doc_css = md_theme_css(MD_THEME_LIGHT);
+    CHECK(strstr(doc_css, ".code-copy-ok") != NULL && strstr(doc_css, ".code-copy-err") != NULL,
+          "P34: light theme styles for copy feedback classes exist");
+
+    /* --- P35 md_join_lines_text behavior --- */
+    size_t jlen = 0;
+    char *j1 = md_join_lines_text("foo   \n  bar  ", strlen("foo   \n  bar  "), &jlen);
+    CHECK(j1 && strcmp(j1, "foo bar") == 0 && jlen == 7, "P35: join removes trailing space and keeps one word space");
+    free(j1);
+    char *j2 = md_join_lines_text("  first \n\t second\t\n\n  third", strlen("  first \n\t second\t\n\n  third"), &jlen);
+    CHECK(j2 && strcmp(j2, "  first second third") == 0, "P35: multi-line join keeps first indent, skips empty line");
+    free(j2);
+    char *j3 = md_join_lines_text("  \t\n   \n", strlen("  \t\n   \n"), &jlen);
+    CHECK(j3 && strcmp(j3, "") == 0 && jlen == 0, "P35: joining blank lines yields empty string");
+    free(j3);
+    char *j4 = md_join_lines_text("single line", strlen("single line"), &jlen);
+    CHECK(j4 && strcmp(j4, "single line") == 0, "P35: single line unchanged");
+    free(j4);
+    char *j5 = md_join_lines_text("a\r\nb", strlen("a\r\nb"), &jlen);
+    CHECK(j5 && strcmp(j5, "a b") == 0, "P35: CRLF lines joined cleanly");
+    free(j5);
+
+    /* --- P36 additional languages highlighting & labels & --no-highlight --- */
+    struct { const char *lang; const char *code; } more[] = {
+        {"ruby", "def run\nend\n"},
+        {"kotlin", "fun main() {}\n"},
+        {"swift", "func main() {}\n"},
+        {"php", "function f() {}\n"},
+        {"lua", "local x = true\n"},
+        {"toml", "enabled = true\n"},
+        {"ini", "active = yes\n"},
+        {"dockerfile", "FROM alpine AS build\n"},
+    };
+    for (size_t i = 0; i < sizeof(more) / sizeof(more[0]); i++) {
+        char fenced[256];
+        snprintf(fenced, sizeof(fenced), "```%s\n%s```\n", more[i].lang, more[i].code);
+        char *out = md_render_html(fenced, strlen(fenced));
+        CHECK(out && strstr(out, "class=\"tok-kw\"") != NULL, "P36: new language has tok-kw spans");
+        md_render_free(out);
+    }
+    /* Lua block comment --[[...]] highlighted as tok-com (block checked before line comment) */
+    char *lua_c = md_render_html("```lua\n--[[ block ]] local a = 1\n```\n", strlen("```lua\n--[[ block ]] local a = 1\n```\n"));
+    CHECK(lua_c && strstr(lua_c, "tok-com") != NULL && strstr(lua_c, "tok-kw") != NULL, "P36: lua block and line comments supported");
+    md_render_free(lua_c);
+    char *nohl_all = md_render_html_ex("```toml\na = true\n```\n\n```ini\na = yes\n```\n", strlen("```toml\na = true\n```\n\n```ini\na = yes\n```\n"), MD_OPT_DEFAULT & ~MD_OPT_HIGHLIGHT, NULL);
+    CHECK(nohl_all && strstr(nohl_all, "tok-kw") == NULL && strstr(nohl_all, "code-lang") != NULL,
+          "P36: --no-highlight disables tokens on new languages while keeping labels");
+    md_render_free(nohl_all);
+
     printf("CORE UNIT ASSERTIONS PASSED: %d\n", passed);
     return 0;
 }

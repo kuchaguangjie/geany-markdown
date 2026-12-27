@@ -92,10 +92,12 @@ static const char *LIGHT_CSS =
     ".code-lang { font-family: @@code_font_name@@; font-size: @@code_font_point_size@@pt;"
     " color: #57606a; background: #e8ecf0; padding: 3px 68px 3px 10px; border-radius: 4px 4px 0 0;"
     " border: 1px solid #d0d7de; border-bottom: none; text-transform: none; }\n"
-    ".code-copy-btn { position: absolute; top: 3px; right: 6px; z-index: 2; cursor: pointer;"
+    ".code-copy-btn { position: absolute; top: 3px; right: 6px; z-index: 3; pointer-events: auto; cursor: pointer;"
     " font-family: sans-serif; font-size: 11px; line-height: 1.4; padding: 1px 8px;"
     " color: #24292f; background: #ffffff; border: 1px solid #d0d7de; border-radius: 4px; }\n"
     ".code-copy-btn:hover { background: #f3f4f6; }\n"
+    ".code-copy-btn.code-copy-ok { background: #dafbe1; color: #116329; border-color: #1a7f37; }\n"
+    ".code-copy-btn.code-copy-err { background: #ffebe9; color: #cf222e; border-color: #cf222e; }\n"
     ".code-block pre { margin-top: 0; margin-bottom: 0; border-top-left-radius: 0;"
     " border-top-right-radius: 0; }\n"
     ".tok-kw { color: #cf222e; font-weight: bold; }\n"
@@ -117,10 +119,12 @@ static const char *DARK_CSS =
     ".code-lang { font-family: @@code_font_name@@; font-size: @@code_font_point_size@@pt;"
     " color: #8b949e; background: #21262d; padding: 3px 68px 3px 10px; border-radius: 4px 4px 0 0;"
     " border: 1px solid #30363d; border-bottom: none; text-transform: none; }\n"
-    ".code-copy-btn { position: absolute; top: 3px; right: 6px; z-index: 2; cursor: pointer;"
+    ".code-copy-btn { position: absolute; top: 3px; right: 6px; z-index: 3; pointer-events: auto; cursor: pointer;"
     " font-family: sans-serif; font-size: 11px; line-height: 1.4; padding: 1px 8px;"
     " color: #e6edf3; background: #1c2128; border: 1px solid #30363d; border-radius: 4px; }\n"
     ".code-copy-btn:hover { background: #2d333b; }\n"
+    ".code-copy-btn.code-copy-ok { background: #12261e; color: #3fb950; border-color: #238636; }\n"
+    ".code-copy-btn.code-copy-err { background: #3c1618; color: #ff7b72; border-color: #f85149; }\n"
     ".code-block pre { margin-top: 0; margin-bottom: 0; border-top-left-radius: 0;"
     " border-top-right-radius: 0; }\n"
     ".tok-kw { color: #ff7b72; font-weight: bold; }\n"
@@ -1104,6 +1108,15 @@ static const char *const KW_PHP[] = {"function","class","public","private","prot
     "require","include","namespace","use","new","try","catch","finally","throw","true","false",
     "null","this","self","extends","implements",NULL};
 
+static const char *const KW_LUA[] = {"and","break","do","else","elseif","end","false",
+    "for","function","goto","if","in","local","nil","not","or","repeat","return","then",
+    "true","until","while",NULL};
+static const char *const KW_TOML[] = {"true","false",NULL};
+static const char *const KW_INI[] = {"true","false","yes","no","on","off",NULL};
+static const char *const KW_DOCKER[] = {"FROM","AS","RUN","CMD","LABEL","MAINTAINER","EXPOSE",
+    "ENV","ADD","COPY","ENTRYPOINT","VOLUME","USER","WORKDIR","ARG","ONBUILD","STOPSIGNAL",
+    "HEALTHCHECK","SHELL",NULL};
+
 static const LangDef LANGS[] = {
     {"c", KW_C, "//", "/*", "*/", 0},
     {"h", KW_C, "//", "/*", "*/", 0},
@@ -1143,6 +1156,12 @@ static const LangDef LANGS[] = {
     {"kotlin", KW_KOTLIN, "//", "/*", "*/", 0},
     {"swift", KW_SWIFT, "//", "/*", "*/", 0},
     {"php", KW_PHP, "//", "/*", "*/", 0},
+    /* P36 additional common languages */
+    {"lua", KW_LUA, "--", "--[[", "]]", 0},
+    {"toml", KW_TOML, "#", NULL, NULL, 0},
+    {"ini", KW_INI, ";", NULL, NULL, 0},
+    {"dockerfile", KW_DOCKER, "#", NULL, NULL, HL_KW_ICASE},
+    {"docker", KW_DOCKER, "#", NULL, NULL, HL_KW_ICASE},
 };
 
 static const LangDef *find_lang(const char *lang, size_t n)
@@ -1205,15 +1224,6 @@ static void highlight_code(Buf *out, const char *code, size_t n, const LangDef *
                 }
             }
         }
-        /* Line comment */
-        if (lc_len > 0 && n - i >= lc_len && memcmp(code + i, ld->line_comment, lc_len) == 0) {
-            size_t j = i;
-            while (j < n && code[j] != '\n')
-                j++;
-            emit_span(out, "tok-com", code + i, j - i);
-            i = j;
-            continue;
-        }
         /* Block comment */
         if (bs_len > 0 && be_len > 0 && n - i >= bs_len &&
             memcmp(code + i, ld->block_start, bs_len) == 0) {
@@ -1225,6 +1235,15 @@ static void highlight_code(Buf *out, const char *code, size_t n, const LangDef *
                 }
                 j++;
             }
+            emit_span(out, "tok-com", code + i, j - i);
+            i = j;
+            continue;
+        }
+        /* Line comment */
+        if (lc_len > 0 && n - i >= lc_len && memcmp(code + i, ld->line_comment, lc_len) == 0) {
+            size_t j = i;
+            while (j < n && code[j] != '\n')
+                j++;
             emit_span(out, "tok-com", code + i, j - i);
             i = j;
             continue;
@@ -1289,22 +1308,38 @@ static void highlight_code(Buf *out, const char *code, size_t n, const LangDef *
 static const char *CODE_COPY_SCRIPT =
     "<script>(function(){"
     "if(window.__mdCodeCopyBound){return;}window.__mdCodeCopyBound=true;"
+    "function legacyCopy(t){try{var ta=document.createElement('textarea');ta.value=t;"
+    "ta.style.position='fixed';ta.style.top='-9999px';document.body.appendChild(ta);"
+    "ta.focus();ta.select();var ok=document.execCommand('copy');"
+    "document.body.removeChild(ta);return ok;}catch(e){return false;}}"
+    "function labels(){return window.__mdCopyLabels||{d:'Copy',ok:'Copied!',e:'Copy failed!'};}"
+    "function feedback(btn,ok){var L=labels();"
+    "if(!btn.__mdOrig){btn.__mdOrig=btn.getAttribute('data-orig-label')||btn.textContent||L.d;}"
+    "btn.textContent=ok?L.ok:L.e;"
+    "if(ok){btn.classList.add('code-copy-ok');btn.classList.remove('code-copy-err');}"
+    "else{btn.classList.add('code-copy-err');btn.classList.remove('code-copy-ok');}"
+    "if(btn.__mdTimer){clearTimeout(btn.__mdTimer);}"
+    "btn.__mdTimer=setTimeout(function(){btn.textContent=btn.__mdOrig;btn.classList.remove('code-copy-ok');btn.classList.remove('code-copy-err');btn.__mdTimer=null;},2000);"
+    "}"
+    "function doCopy(btn,txt){var L=labels();if(!btn.__mdOrig){btn.__mdOrig=btn.getAttribute('data-orig-label')||btn.textContent||L.d;}"
+    "var bridgeOk=false;"
+    "try{if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.mdBridge){"
+    "window.webkit.messageHandlers.mdBridge.postMessage(JSON.stringify({cmd:'copy',text:txt}));bridgeOk=true;}}catch(e){bridgeOk=false;}"
+    "var domOk=legacyCopy(txt);"
+    "if(bridgeOk||domOk){feedback(btn,true);return;}"
+    "try{if(navigator.clipboard&&navigator.clipboard.writeText){"
+    "navigator.clipboard.writeText(txt).then(function(){feedback(btn,true);},function(){feedback(btn,false);});return;}}catch(e){}"
+    "feedback(btn,false);"
+    "}"
     "document.addEventListener('click',function(ev){"
-    "var b=ev.target&&ev.target.closest?ev.target.closest('.code-copy-btn'):null;"
-    "if(!b){return;}ev.preventDefault();"
+    "var t=ev.target;var b=(t&&t.closest)?t.closest('.code-copy-btn'):null;"
+    "if(!b){return;}ev.preventDefault();ev.stopPropagation();"
     "var box=b.parentNode;while(box&&!box.classList.contains('code-block')){box=box.parentNode;}"
-    "var pre=box?box.querySelector('pre'):null;if(!pre){return;}"
+    "var pre=box?box.querySelector('pre'):null;if(!pre){feedback(b,false);return;}"
     "var code=pre.querySelector('code')||pre;"
-    "var txt=code.textContent||code.innerText||'';"
-    "if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.mdBridge){"
-    "window.webkit.messageHandlers.mdBridge.postMessage(JSON.stringify({cmd:'copy',text:txt}));return;}"
-    "if(navigator.clipboard&&navigator.clipboard.writeText){"
-    "navigator.clipboard.writeText(txt)['catch'](function(){var ta=document.createElement('textarea');"
-    "ta.value=txt;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');}catch(e){}"
-    "document.body.removeChild(ta);});"
-    "}else{var ta=document.createElement('textarea');ta.value=txt;document.body.appendChild(ta);"
-    "ta.select();try{document.execCommand('copy');}catch(e){}document.body.removeChild(ta);}"
-    "});})();</script>\n";
+    "var txt=code.textContent||'';"
+    "doCopy(b,txt);"
+    "},true);})();</script>\n";
 
 /* Process `<pre><code ...>...</code></pre>` blocks:
  * - Labeled fences (`class="language-xxx"`): wrap in <div class="code-block"> with a
@@ -2121,6 +2156,55 @@ static char *render_document_ex_uncached(const char *text, size_t len, const cha
     free(css.data);
     free(title_esc.data);
     return cur;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Editor line joining helper (pure text, libc only)                           */
+/* ------------------------------------------------------------------------- */
+
+char *md_join_lines_text(const char *text, size_t len, size_t *out_len)
+{
+    static const char empty_s[] = "";
+    if (!text) {
+        text = empty_s;
+        len = 0;
+    }
+    Buf out = {0};
+    size_t pos = 0;
+    int line_idx = 0;
+    int any = 0;
+
+    while (pos <= len) {
+        size_t ls = pos;
+        while (pos < len && text[pos] != '\n')
+            pos++;
+        size_t le = pos;
+        if (le > ls && text[le - 1] == '\r')
+            le--;
+        size_t tstart = ls, tend = le;
+        /* Trailing spaces/tabs removed on all lines; leading spaces removed on lines after first. */
+        while (tend > tstart && (text[tend - 1] == ' ' || text[tend - 1] == '\t'))
+            tend--;
+        if (line_idx > 0) {
+            while (tstart < tend && (text[tstart] == ' ' || text[tstart] == '\t'))
+                tstart++;
+        }
+        size_t tlen = tend - tstart;
+        if (tlen > 0) {
+            if (any)
+                buf_appendc(&out, ' ');
+            buf_appendn(&out, text + tstart, tlen);
+            any = 1;
+        }
+        line_idx++;
+        if (pos >= len)
+            break;
+        pos++; /* skip '\n' */
+    }
+
+    if (out_len)
+        *out_len = out.len;
+    return buf_take(&out);
 }
 
 /* ------------------------------------------------------------------------- */

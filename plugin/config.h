@@ -4,9 +4,9 @@
 
 #define GETTEXT_PACKAGE "geany-markdown"
 #define PACKAGE "geany-markdown"
-#define VERSION "0.4.3"
+#define VERSION "0.4.4"
 #define LOCALEDIR "/usr/share/locale"
-#define MD2HTML_VERSION "0.4.3"
+#define MD2HTML_VERSION "0.4.4"
 
 #ifndef MARKDOWN_DOC_DIR
 #define MARKDOWN_DOC_DIR "/usr/local/share/doc/geany-markdown"

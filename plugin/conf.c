@@ -54,7 +54,8 @@
   "toc=true\n" \
   "toc_depth=2\n" \
   "zoom=1.0\n" \
-  "custom_css=\n"
+  "custom_css=\n" \
+  "scroll_sync_back=true\n"
 
 enum
 {
@@ -75,6 +76,7 @@ enum
   PROP_TOC_DEPTH,
   PROP_ZOOM,
   PROP_CUSTOM_CSS,
+  PROP_SCROLL_BACK,
   PROP_LAST
 };
 
@@ -106,6 +108,7 @@ struct _MarkdownConfigPrivate
     GtkWidget *toc_depth_spin;
     GtkWidget *zoom_spin;
     GtkWidget *custom_css_button;
+    GtkWidget *scroll_back_check;
   } widgets;
 };
 
@@ -271,6 +274,11 @@ markdown_config_set_property(GObject *obj, guint prop_id, const GValue *value, G
     case PROP_TOC_DEPTH:
       g_key_file_set_integer(conf->priv->kf, "render", "toc_depth",
         (gint) g_value_get_uint(value));
+      save_later = TRUE;
+      break;
+    case PROP_SCROLL_BACK:
+      g_key_file_set_boolean(conf->priv->kf, "render", "scroll_sync_back",
+        g_value_get_boolean(value) ? TRUE : FALSE);
       save_later = TRUE;
       break;
     case PROP_CUSTOM_CSS:
@@ -439,6 +447,9 @@ markdown_config_get_property(GObject *obj, guint prop_id, GValue *value, GParamS
       g_value_set_uint(value, (guint) td);
       break;
     }
+    case PROP_SCROLL_BACK:
+      g_value_set_boolean(value, markdown_config_get_bool(conf, "scroll_sync_back", TRUE));
+      break;
     case PROP_CUSTOM_CSS:
       g_value_set_string(value, markdown_config_get_str(conf, "custom_css", ""));
       break;
@@ -514,6 +525,8 @@ markdown_config_class_init(MarkdownConfigClass *klass)
     "Preview zoom level (0.5 to 3.0)", 0.5, 3.0, 1.0, G_PARAM_READWRITE);
   md_props[PROP_CUSTOM_CSS] = g_param_spec_string("custom-css", "CustomCSS",
     "User CSS file layered over preview and export", "", G_PARAM_READWRITE);
+  md_props[PROP_SCROLL_BACK] = g_param_spec_boolean("scroll-sync-back", "PreviewScrollSync",
+    "Sync editor scroll position when preview scrolls", TRUE, G_PARAM_READWRITE);
 
   markdown_install_class_properties(g_object_class, PROP_LAST, md_props);
 }
@@ -662,6 +675,7 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
     const gchar *theme_str;
     gboolean gfm_on, allow_html_on, scroll_sync_on, toc_on;
     gdouble zoom_val;
+    gboolean scroll_back_on;
     gchar *custom_css_path = NULL;
 
     view_pos = pos_sidebar ? MARKDOWN_CONFIG_VIEW_POS_SIDEBAR : MARKDOWN_CONFIG_VIEW_POS_MSGWIN;
@@ -700,6 +714,7 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
       toc_depth = 2;
     zoom_val = gtk_spin_button_get_value(GTK_SPIN_BUTTON(conf->priv->widgets.zoom_spin));
     custom_css_path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(conf->priv->widgets.custom_css_button));
+    scroll_back_on = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(conf->priv->widgets.scroll_back_check));
     if (!(zoom_val >= 0.5 && zoom_val <= 3.0))
       zoom_val = 1.0;
 
@@ -720,6 +735,7 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
                  "toc-depth", (guint) toc_depth,
                  "zoom", zoom_val,
                  "custom-css", custom_css_path ? custom_css_path : "",
+                 "scroll-sync-back", scroll_back_on,
                  NULL);
 
     /* Persist [render] and view changes to markdown.conf immediately. */
@@ -744,7 +760,7 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
   GtkWidget *table, *label, *hbox, *wid;
   gchar *tmpl_file=NULL, *fnt=NULL, *code_fnt=NULL, *bg=NULL, *fg=NULL, *theme_s=NULL;
   guint view_pos=0, fnt_sz=0, code_fnt_sz=0, toc_depth=2;
-  gboolean gfm_on=TRUE, allow_html_on=FALSE, scroll_sync_on=TRUE, toc_on=TRUE;
+  gboolean gfm_on=TRUE, allow_html_on=FALSE, scroll_sync_on=TRUE, toc_on=TRUE, scroll_back_on=TRUE;
   gdouble zoom_val=1.0;
   gchar *custom_css_s=NULL;
 
@@ -765,9 +781,10 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
                "toc-depth", &toc_depth,
                "zoom", &zoom_val,
                "custom-css", &custom_css_s,
+               "scroll-sync-back", &scroll_back_on,
                NULL);
 
-  table = markdown_gtk_table_new(14, 2, FALSE);
+  table = markdown_gtk_table_new(15, 2, FALSE);
   markdown_gtk_table_set_col_spacing(MARKDOWN_GTK_TABLE(table), 6);
   markdown_gtk_table_set_row_spacing(MARKDOWN_GTK_TABLE(table), 6);
 
@@ -986,6 +1003,17 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
     }
     markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), hbox, 1, 2, 13, 14, GTK_FILL | GTK_EXPAND, GTK_FILL);
     g_free(custom_css_s);
+  }
+
+  { /* PREVIEW SCROLL SYNC BACK -> [render] scroll_sync_back */
+    label = gtk_label_new(_("Preview Scroll Sync:"));
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 14, 15, GTK_FILL, GTK_FILL);
+
+    wid = gtk_check_button_new_with_label(_("Sync editor scroll when preview scrolls"));
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(wid), scroll_back_on);
+    conf->priv->widgets.scroll_back_check = wid;
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 14, 15, GTK_FILL | GTK_EXPAND, GTK_FILL);
   }
 
   conf->priv->dlg_handle = g_signal_connect_object(dialog, "response",

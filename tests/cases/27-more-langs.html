@@ -1,0 +1,23 @@
+<div class="code-block"><div class="code-lang">ruby</div><pre><code class="language-ruby"><span class="tok-kw">def</span> greet(name)
+  <span class="tok-kw">true</span> <span class="tok-com"># comment</span>
+<span class="tok-kw">end</span>
+</code></pre><button type="button" class="code-copy-btn">Copy</button></div>
+<div class="code-block"><div class="code-lang">kotlin</div><pre><code class="language-kotlin"><span class="tok-kw">fun</span> main() { <span class="tok-kw">val</span> x: Int = 1 }
+</code></pre><button type="button" class="code-copy-btn">Copy</button></div>
+<div class="code-block"><div class="code-lang">swift</div><pre><code class="language-swift"><span class="tok-kw">func</span> greet() -&gt; Bool { <span class="tok-kw">return</span> <span class="tok-kw">true</span> }
+</code></pre><button type="button" class="code-copy-btn">Copy</button></div>
+<div class="code-block"><div class="code-lang">php</div><pre><code class="language-php"><span class="tok-kw">function</span> add($a, $b) { <span class="tok-kw">return</span> $a + $b; }
+</code></pre><button type="button" class="code-copy-btn">Copy</button></div>
+<div class="code-block"><div class="code-lang">lua</div><pre><code class="language-lua"><span class="tok-kw">local</span> ok = <span class="tok-kw">true</span>
+<span class="tok-com">--[[ block comment ]]</span>
+</code></pre><button type="button" class="code-copy-btn">Copy</button></div>
+<div class="code-block"><div class="code-lang">toml</div><pre><code class="language-toml">title = <span class="tok-str">&quot;demo&quot;</span>
+enabled = <span class="tok-kw">true</span>
+</code></pre><button type="button" class="code-copy-btn">Copy</button></div>
+<div class="code-block"><div class="code-lang">ini</div><pre><code class="language-ini"><span class="tok-com">; config comment</span>
+enabled = <span class="tok-kw">yes</span>
+</code></pre><button type="button" class="code-copy-btn">Copy</button></div>
+<div class="code-block"><div class="code-lang">dockerfile</div><pre><code class="language-dockerfile"><span class="tok-kw">FROM</span> alpine:3.19
+<span class="tok-kw">RUN</span> echo <span class="tok-str">&quot;building&quot;</span>
+</code></pre><button type="button" class="code-copy-btn">Copy</button></div>
+<script>(function(){if(window.__mdCodeCopyBound){return;}window.__mdCodeCopyBound=true;function legacyCopy(t){try{var ta=document.createElement('textarea');ta.value=t;ta.style.position='fixed';ta.style.top='-9999px';document.body.appendChild(ta);ta.focus();ta.select();var ok=document.execCommand('copy');document.body.removeChild(ta);return ok;}catch(e){return false;}}function labels(){return window.__mdCopyLabels||{d:'Copy',ok:'Copied!',e:'Copy failed!'};}function feedback(btn,ok){var L=labels();if(!btn.__mdOrig){btn.__mdOrig=btn.getAttribute('data-orig-label')||btn.textContent||L.d;}btn.textContent=ok?L.ok:L.e;if(ok){btn.classList.add('code-copy-ok');btn.classList.remove('code-copy-err');}else{btn.classList.add('code-copy-err');btn.classList.remove('code-copy-ok');}if(btn.__mdTimer){clearTimeout(btn.__mdTimer);}btn.__mdTimer=setTimeout(function(){btn.textContent=btn.__mdOrig;btn.classList.remove('code-copy-ok');btn.classList.remove('code-copy-err');btn.__mdTimer=null;},2000);}function doCopy(btn,txt){var L=labels();if(!btn.__mdOrig){btn.__mdOrig=btn.getAttribute('data-orig-label')||btn.textContent||L.d;}var bridgeOk=false;try{if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.mdBridge){window.webkit.messageHandlers.mdBridge.postMessage(JSON.stringify({cmd:'copy',text:txt}));bridgeOk=true;}}catch(e){bridgeOk=false;}var domOk=legacyCopy(txt);if(bridgeOk||domOk){feedback(btn,true);return;}try{if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(function(){feedback(btn,true);},function(){feedback(btn,false);});return;}}catch(e){}feedback(btn,false);}document.addEventListener('click',function(ev){var t=ev.target;var b=(t&&t.closest)?t.closest('.code-copy-btn'):null;if(!b){return;}ev.preventDefault();ev.stopPropagation();var box=b.parentNode;while(box&&!box.classList.contains('code-block')){box=box.parentNode;}var pre=box?box.querySelector('pre'):null;if(!pre){feedback(b,false);return;}var code=pre.querySelector('code')||pre;var txt=code.textContent||'';doCopy(b,txt);},true);})();</script>

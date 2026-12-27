@@ -926,14 +926,14 @@ has p29-toggle-save    "$tg_fn" 'markdown_config_save(conf)'
 has p29-menu-kb-bind   "$plugin_src" 'KB_PREVIEW_MENU_REFRESH'
 has p30-ci-combined    "$(cat .github/workflows/ci.yml)" 'make lint && make test && make plugin'
 has p30-ci-deps        "$(cat .github/workflows/ci.yml)" 'libwebkit2gtk-4.1-dev'
-has p30-version-043    "$("$BIN" --version)" '0.4.3'
-has p30-changelog-043  "$(head -5 CHANGELOG.md)" '## 0.4.3'
+has p30-version-044    "$("$BIN" --version)" '0.4.4'
+has p30-changelog-044  "$(head -5 CHANGELOG.md)" '## 0.4.4'
 
 # --- P30 make dist tarball excludes bin/build/.git and builds standalone ---
 mkdir -p "$TMPD/dist-out"
 dist_out=$(DIST_DIR="$TMPD/dist-out" make -s dist)
 has p30-dist-check "$dist_out" 'DIST CHECK: PASS'
-pkg_tar="$TMPD/dist-out/geany-markdown-0.4.3.tar.gz"
+pkg_tar="$TMPD/dist-out/geany-markdown-0.4.4.tar.gz"
 [ -s "$pkg_tar" ] && ok || bad "make dist tarball missing"
 if tar -tzf "$pkg_tar" | grep -Eq '(^|/)(bin|build|\.git)(/|$)'; then
     bad "dist tarball contains bin/build/.git entries"
@@ -943,7 +943,7 @@ fi
 mkdir -p "$TMPD/dist-unpack"
 tar -xzf "$pkg_tar" -C "$TMPD/dist-unpack"
 exd=$(find "$TMPD/dist-unpack" -mindepth 1 -maxdepth 1 -type d | head -n 1)
-if make -C "$exd" >/dev/null 2>&1 && "$exd/bin/md2html" --version | grep -qF '0.4.3'; then
+if make -C "$exd" >/dev/null 2>&1 && "$exd/bin/md2html" --version | grep -qF '0.4.4'; then
     ok
 else
     bad "extracted dist tarball failed to build cleanly"
@@ -954,6 +954,76 @@ behav_out=$(bash tests/verify-behavior.sh .)
 has p31-behav-ok "$behav_out" 'BEHAVIOR SUMMARY:'
 behav_f=$(printf '%s' "$behav_out" | sed -n 's/.*fail=\([0-9]*\)$/\1/p')
 [ "$behav_f" = "0" ] && ok || bad "verify-behavior reported fail != 0: $behav_out"
+
+
+# --- P32 conflict-free default keybindings (Ctrl+Shift+Alt) ---
+alt_defs=$(grep -c 'GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK' plugin/plugin.c || true)
+[ "$alt_defs" -ge 6 ] && ok || bad "expected >=6 Ctrl+Shift+Alt preview defaults, got $alt_defs"
+handle_body=$(awk '/^markdown_viewer_handle_key\(MarkdownViewer \*self, guint keyval, guint state\)/,/^}/' plugin/viewer.c | tr -s ' \t\n' ' ')
+has p32-handle-alt "$handle_body" 'GDK_MOD1_MASK'
+has p32-readme-conflict "$(cat README.md)" 'Ctrl+Shift+Alt+C'
+
+# --- P33 entry and theme default ---
+has p33-plugin-name "$plugin_src" 'plugin->info->name = "Markdown Preview"'
+has p33-readme-entry "$(cat README.md)" 'Tools -> Plugin Manager -> Markdown Preview -> Preferences'
+has p33-theme-auto-def "$conf_src" 'theme=auto'
+l_t33=$(printf '# x\n' | "$BIN" --standalone --theme light)
+d_t33=$(printf '# x\n' | "$BIN" --standalone --theme dark)
+has p33-cli-light "$l_t33" 'background-color: #ffffff'
+has p33-cli-dark "$d_t33" 'background-color: #0d1117'
+
+# --- P34 Copy feedback and i18n strings ---
+cb_out=$(printf '```python\nx = 1\n```\n' | "$BIN")
+has p34-fb-ok    "$cb_out" 'code-copy-ok'
+has p34-fb-err   "$cb_out" 'code-copy-err'
+has p34-fb-txt   "$cb_out" 'Copied!'
+has p34-fb-errtxt "$cb_out" 'Copy failed!'
+has p34-po-ok    "$(cat po/zh_CN.po)" 'msgid "Copied!"'
+has p34-po-err   "$(cat po/zh_CN.po)" 'msgid "Copy failed!"'
+has p34-view-labels "$viewer_src" '__mdCopyLabels'
+
+# --- P35 Join Lines ---
+has p35-kb-id      "$plugin_src" 'KB_EDITOR_JOIN_LINES'
+has p35-gdk-j      "$plugin_src" 'GDK_KEY_j'
+has p35-only-md    "$plugin_src" 'is_markdown_for_join'
+has p35-undo-grp   "$plugin_src" 'handle_editor_join_lines'
+has p35-pure-fn    "$(cat core/markdown_render.h)" 'md_join_lines_text'
+
+# --- P36 languages per-language assertions ---
+for pair in 'ruby:def f; end' 'kotlin:fun f() {}' 'swift:func f() {}' 'php:function f() {}' 'lua:local x = true' 'toml:a = true' 'ini:a = yes' 'dockerfile:FROM alpine'; do
+    lg="${pair%%:*}"; sn="${pair#*:}"
+    out_l=$(printf '```%s\n%s\n```\n' "$lg" "$sn" | "$BIN")
+    has "p36-kw-$lg" "$out_l" 'class="tok-kw"'
+    has "p36-lbl-$lg" "$out_l" "<div class=\"code-lang\">$lg</div>"
+done
+nohl_p36=$(printf '```toml\na = true\n```\n\n```ini\na = yes\n```\n\n```dockerfile\nFROM a\n```\n' | "$BIN" --no-highlight)
+hasnt p36-nohl-tok "$nohl_p36" 'tok-kw'
+
+# --- P37 reverse scroll sync config & anti-loop ---
+has p37-conf-key    "$conf_src" '"scroll_sync_back"'
+has p37-def-conf    "$conf_src" 'scroll_sync_back=true'
+has p37-back-bridge "$viewer_src" '"preview-scroll"'
+has p37-editor-sci  "$viewer_src" 'SCI_SETFIRSTVISIBLELINE'
+has p37-anti-loop   "$viewer_src" '__mdSuppressPreviewScroll'
+has p37-gui-widget  "$conf_src" 'widgets.scroll_back_check'
+
+# --- P38 --serve CLI integration ---
+assert_ok_rc() { local nm="$1" want="$2"; shift 2; "$@" >/dev/null 2>&1; local rc=$?; [ "$rc" -eq "$want" ] && ok || bad "$nm rc=$rc want=$want"; }
+expect_rc serve-no-port 2 "$BIN" --serve
+expect_rc serve-bad-port 2 "$BIN" --serve 99999
+has help-serve "$help_out" '--serve'
+if command -v python3 >/dev/null 2>&1; then
+    serve_out=$(python3 tests/test-serve.py "$BIN" 2>"$TMPD/serve.err")
+    if [ -n "$serve_out" ] && printf '%s' "$serve_out" | grep -q 'SERVE CHECKS PASSED:'; then
+        ok
+    else
+        bad "test-serve.py failed: $(cat "$TMPD/serve.err")"
+    fi
+fi
+
+# --- P39 version & dist 0.4.4 ---
+has version-044 "$("$BIN" --version)" '0.4.4'
+has changelog-044 "$(head -4 CHANGELOG.md)" '## 0.4.4'
 
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

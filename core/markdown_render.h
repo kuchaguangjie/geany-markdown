@@ -61,6 +61,12 @@ unsigned long md_render_cache_hits(void);
 unsigned long md_render_cache_misses(void);
 void md_render_cache_clear(void);
 
+/* Join lines for editor text span (UTF-8/ASCII byte span containing whole lines without
+ * trailing EOL after last line). Trims trailing spaces on first line and both ends on
+ * subsequent lines, skips blank lines, joins non-empty parts with one space.
+ * Returns malloc string (free with md_render_free/free) and writes byte length to out_len. */
+char *md_join_lines_text(const char *text, size_t len, size_t *out_len);
+
 void md_render_free(char *s);
 
 #endif /* GEANY_MARKDOWN_RENDER_H */

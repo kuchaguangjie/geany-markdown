@@ -1,106 +1,79 @@
-# Verification Report (P19-P31, version 0.4.3)
+# Verification Report (P32-P39, version 0.4.4)
 
-This document records the verification method, commands and **real captured outputs** for P19-P31, the before/after `make test` pass counts and line coverage numbers, and the commit grouping history. All files in this report and the repository documentation (apart from `README.zh-CN.md`) are in English.
+This document records the verification commands and **real captured outputs** for P32-P39, before/after `make test` pass counts and line coverage numbers, and engineering verification details. Everything in this file is in English.
 
 ## 1. Environment and verification methodology
 
-- Sandbox environment: Linux x86_64, `gcc` 11.4, `git` 2.34, `gcov` 11.4, `gettext` (`msgfmt`, `xgettext`, `msgcmp`), `python3`, `xclip` binary present, **without** `gtk+-3.0` / `webkit2gtk-4.1` / `geany` development packages and without a display server.
-- Consequently:
-  - `core/` and `cli/` run natively (`make`, `make lint`, `make test`, `make bench`, `make demo`, `make dist`, `make verify`, `make coverage`, ASan/UBSan runs).
-  - Plugin source files compile with `-Wall -Wextra -Wpedantic -Werror` using minimal GTK3/WebKit2GTK-4.1/Geany stub headers in `/tmp/md-stubs` (outside the repository, **not** committed or shipped) combined with **real system GLib/GObject/GKeyFile**. All `plugin/*.c` were also compiled and linked into a shared object `.so` with stubs to verify linking.
-  - Plugin runtime behavior was exercised on real GLib main loops, GObject properties/signals, keyfiles, and stub WebKit/Scintilla objects by compiling the **unmodified `plugin/*.c` sources** with that harness (`RUNTIME SUMMARY: passes=130 fails=0 crit_count=0` under ASan/UBSan, with zero unexpected GLib CRITICAL/WARNING).
-  - CI (`.github/workflows/ci.yml`) builds and tests with real GTK3/WebKitGTK 4.1/Geany development packages on `ubuntu-latest` (`make lint && make test && make plugin`).
-  - Desktop `xclip` manual commands for the user are documented in `README.md` ("Manual shortcut verification on a desktop session") and below.
+- Sandbox: Linux x86_64, `gcc` 11.4, `make`, `git` 2.34, `gcov` 11.4, `gettext` (`msgfmt`/`xgettext`/`msgcmp`), `python3`. Development packages for `gtk+-3.0` / `webkit2gtk-4.1` / `geany` and a graphical display are **not** installed in the sandbox.
+- `core/`, `cli/` and `md2html --serve` run natively and directly (`make`, `make lint`, `make test`, `make bench`, `make demo`, `make dist`, `make verify`, `make coverage`, plus ASan/UBSan builds).
+- Plugin source files (`plugin/*.c`, unmodified) were compiled and linked with minimal GTK3/WebKitGTK/Geany header stubs in `/tmp/md-stubs` (outside this repository, never committed or shipped) combined with **real system GLib/GObject/GKeyFile**, and executed against real GLib main loops, GObject properties/signals and keyfiles. They were also syntax-linted with `-Wall -Wextra -Wpedantic -Werror` (zero warnings) and linked into a shared library `.so` with stubs.
+- CI `.github/workflows/ci.yml` runs real GTK3/WebKitGTK 4.1/Geany builds on `ubuntu-latest` (`make lint && make test && make plugin` plus `make verify`, `make bench`, `make demo`, `make translations`).
+- `vendor/md4c/` and `LICENSE` were re-verified byte-identical against the original archive (`diff -r` / `cmp`).
 
-## 2. Before/after metrics
+## 2. Before/after metrics (Round 5: 0.4.3 -> 0.4.4)
 
-### 2.1 `make test` pass counts
+| Metric | Before (Round 4 commit `cf6b970`, 0.4.3) | After (Round 5, 0.4.4) | Change |
+|--------|------------------------------------------|-----------------------|--------|
+| `make test` pass count | **490** (`fail=0`) | **540** (`fail=0`) | +50, not decreased |
+| Core line coverage (`core/markdown_render.c`, `gcov`) | **84.47%** of 1320 lines | **84.86%** of 1354 lines | **+0.39 percentage points (not decreased)** |
+| Deterministic core unit assertions (`test-core-extra.c`) | 25 | **43** | +18 |
+| GLib plugin runtime harness assertions | 130 (`crit_count=0`) | **143** (`crit_count=0`) | +13 |
 
-- Before (baseline commit `540ebe4`, 0.4.2): **`pass=384 fail=0`**
-- After (0.4.3, Commit 4): **`pass=490 fail=0`** (`fail=0`, pass count +106, well above the baseline; no old case deleted and no assertion weakened — assertions updated only where P11/P21/P19 behavior changes were explicitly specified).
+Coverage measurement method: identical `tests/coverage-core.sh` script run on baseline extracted via `git archive cf6b970 | tar -x -C /tmp/base-r5` and on current tree, both with `CASES_DIR="$PWD/tests/cases"` so both measure the exact same input corpus. Real tail outputs:
 
-Baseline real output tail:
-
+Baseline coverage tail:
 ```
-pass=384 fail=0
-```
-
-After real output tail:
-
-```
-gcc -Icore -Ivendor/md4c -Iplugin -std=gnu99 -fsyntax-only -Wall -Wextra -Wpedantic -Werror core/markdown_render.c cli/md2html.c
-GTK/WebKit/Geany dev packages not found: skipping plugin lint (core/cli lint passed)
-pass=490 fail=0
-```
-
-### 2.2 Line coverage (`gcov` on `core/markdown_render.c`)
-
-Method: `tests/coverage-core.sh` compiles `core/markdown_render.c` (and CLI) with `--coverage -O0`, runs a C driver plus an identical CLI flag/stdin corpus (`CASES_DIR` pinned to the new tree's `tests/cases` for both measurements so both versions see the exact same input files). Both measurements use the same script and the same input corpus.
-
-Commands run:
-
-```bash
-CASES_DIR="$PWD/tests/cases" bash tests/coverage-core.sh /tmp/base-r4
-CASES_DIR="$PWD/tests/cases" bash tests/coverage-core.sh "$PWD"
-```
-
-Real before output tail:
-
-```
-Lines executed:82.35% of 884
-CORE_LINE_COVERAGE=82.35% of 884 lines
-```
-
-Real after output tail:
-
-```
+File '/tmp/base-r5/core/markdown_render.c'
 Lines executed:84.47% of 1320
 CORE_LINE_COVERAGE=84.47% of 1320 lines
 ```
 
-| Metric | Before (0.4.2) | After (0.4.3) | Change |
-|--------|----------------|---------------|--------|
-| `make test` pass count | 384 (`fail=0`) | 490 (`fail=0`) | +106 (not decreased) |
-| Core line coverage (`core/markdown_render.c`) | **82.35%** of 884 lines | **84.47%** of 1320 lines | +2.12 percentage points (**not decreased**) |
-| Plugin runtime harness assertions | 38 (Round 1 harness baseline concept) | **130** (`fails=0`, `crit_count=0`) | Increased coverage of P19-P29 paths |
+After coverage tail:
+```
+File '/mnt/tos/workspace/geany-markdown/core/markdown_render.c'
+Lines executed:84.86% of 1354
+CORE_LINE_COVERAGE=84.86% of 1354 lines
+```
 
-## 3. Commit grouping and pre-commit checks
+Baseline `make test` real last line:
+```
+pass=490 fail=0
+```
 
-Repository was initialized with git (`.gitignore` excludes `/bin/`, `/build/`, `/locale/`, `*.tar.gz`, coverage files). Commits in order (view exact hashes with `git log --oneline -5`):
+After `make test` real tail:
+```
+gcc -Icore -Ivendor/md4c -Iplugin -std=gnu99 -fsyntax-only -Wall -Wextra -Wpedantic -Werror core/markdown_render.c cli/md2html.c
+GTK/WebKit/Geany dev packages not found: skipping plugin lint (core/cli lint passed)
+pass=540 fail=0
+```
 
-1. Baseline commit: `Baseline 0.4.2 before P19-P30` (hash `540ebe4`) — committed only after `make lint` and `make test` passed (`pass=384 fail=0`).
-2. Group 1 commit: `P19: Move preview shortcuts to configurable Ctrl+Shift Geany keybindings` (hash `2fc12a8`) — pre-commit `make lint` (0 warnings) and `make test` passed with `pass=396 fail=0`.
-3. Group 2 commit: `P20-P23: Menu order, three-state theme, preview search and code Copy buttons` (hash `eae37ca`) — pre-commit `make lint` (0 warnings) and `make test` passed with `pass=431 fail=0`.
-4. Group 3 commit: `P24-P27: Task writeback, TOC active highlight, custom CSS and GFM polish` (hash `d0bb4c7`) — pre-commit `make lint` (0 warnings) and `make test` passed with `pass=465 fail=0`.
-5. Group 4 commit: `P28-P30: Render cache, benchmarks, Tools menu and release/verification tooling` (final `HEAD` — includes P28, P29, P30 and P31 tooling/tests/docs) — pre-commit `make lint` (0 warnings) and `make test` passed with `pass=490 fail=0` immediately before `git commit`.
+## 3. Per-requirement verification (P32-P39)
 
-Each commit contains all changes belonging to its group (code, goldens, gettext `po/zh_CN.po` + `po/geany-markdown.pot` kept in sync with `_()` so `msgcmp` passes at every commit, and `tests/run-tests.sh` checks passing at that commit). Working tree is clean after the fourth commit (`git status` empty except ignored build outputs).
+### P32 Default shortcuts work out of the box (`Ctrl+Shift+Alt+C` etc., no factory conflicts)
 
-## 4. Per-item verification (P19-P31)
-
-Notes on evidence blocks:
-- Blocks labeled `repo test` come from `make test` (`tests/run-tests.sh` / `tests/verify-behavior.sh` / `tests/test-core-extra.c`, all committed in this repository).
-- Blocks labeled `GLib runtime harness` come from compiling unmodified `plugin/*.c` against `/tmp/md-stubs` GTK/WebKit stub headers + real GLib, run with ASan/UBSan.
-
-### P19 Preview shortcuts changed to configurable Ctrl+Shift keybindings
-
-Requirements verified: all preview shortcuts on `Ctrl+Shift` combos, registered with `keybindings_register_plugin` and visible in Geany Keybindings under `Markdown Preview: ...` labels, user-rebindable, old non-Shift bindings removed, editor `Ctrl+C` unaffected.
+Changes:
+- All six preview keybindings now default to `GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK` (`Ctrl+Shift+Alt`): Copy `GDK_KEY_c` (`Ctrl+Shift+Alt+C`), Select all `GDK_KEY_a`, Zoom in `GDK_KEY_plus`, Zoom out `GDK_KEY_minus`, Reset `GDK_KEY_0`, Search `GDK_KEY_f` (`Ctrl+Shift+Alt+F` avoids Geany Find in Files `Ctrl+Shift+F`).
+- `markdown_viewer_handle_key` fallback requires `!(state & GDK_CONTROL_MASK) || !(state & GDK_SHIFT_MASK) || !(state & GDK_MOD1_MASK)` -> returns `FALSE`, so non-Alt combos are no longer preview bindings. Still registered via `keybindings_register_plugin` (`Markdown Preview: ...` labels) so users can rebind in Geany Keybindings.
+- README shortcut table lists all new defaults and explains why (`Ctrl+Shift+C` conflict with Geany factory binding, `Ctrl+Shift+F` Find in Files) and has a "How to change shortcuts when a conflict happens" section (`Edit -> Preferences -> Keybindings` -> `Markdown Preview:` entries -> press new combo -> OK/Apply).
 
 Commands:
-- `grep -n 'keybindings_register_plugin' plugin/plugin.c`
-- `make test` (P19 source checks) and `bash tests/verify-behavior.sh`
-- GLib runtime harness invoking registered `GeanyKeyBinding.cb` callbacks and `markdown_viewer_handle_key`
+```bash
+grep -n 'GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK' plugin/plugin.c
+make test
+bash tests/verify-behavior.sh
+```
 
-Real outputs:
-- `make test` passes P19 checks (`pass=490 fail=0`).
-- GLib runtime harness lines:
+Real `grep -n` output (first 3 lines):
+```
+175:    GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK, on_kb_shortcut,
+178:    GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK, on_kb_shortcut,
+181:    GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK, on_kb_shortcut,
+```
 
+GLib runtime harness real lines:
 ```
 PASS: P19: legacy non-Shift Ctrl+C is no longer handled by preview
-PASS: P19: at least 6 Geany plugin keybindings registered
-PASS: P19: all 6 named preview keybindings registered
-PASS: P19: all 6 preview keybindings default to Ctrl+Shift combos
-PASS: P19: all 6 keybinding labels start with 'Markdown Preview:'
+PASS: P32: all 6 preview keybindings default to Ctrl+Shift+Alt combos (conflict-free)
 PASS: P19: Copy keybinding callback copies preview selection to clipboard
 PASS: P19: clipboard holds text after default copy keybinding
 PASS: P19: Select All keybinding callback runs SELECT_ALL
@@ -110,54 +83,33 @@ PASS: P19: Reset zoom keybinding restores 1.0
 PASS: P19: Search keybinding opens preview search via JS hook
 ```
 
-Keybinding registration code facts (in `plugin/plugin.c`):
-- `KB_PREVIEW_COPY` `GDK_KEY_c` + `GDK_CONTROL_MASK | GDK_SHIFT_MASK`
-- `KB_PREVIEW_SELECT_ALL` `GDK_KEY_a` + `GDK_CONTROL_MASK | GDK_SHIFT_MASK`
-- `KB_PREVIEW_ZOOM_IN` `GDK_KEY_plus` + `GDK_CONTROL_MASK | GDK_SHIFT_MASK`
-- `KB_PREVIEW_ZOOM_OUT` `GDK_KEY_minus` + `GDK_CONTROL_MASK | GDK_SHIFT_MASK`
-- `KB_PREVIEW_ZOOM_RESET` `GDK_KEY_0` + `GDK_CONTROL_MASK | GDK_SHIFT_MASK`
-- `KB_PREVIEW_SEARCH` `GDK_KEY_f` + `GDK_CONTROL_MASK | GDK_SHIFT_MASK`
-- Menu commands `KB_PREVIEW_MENU_REFRESH` and `KB_PREVIEW_MENU_TOGGLE_POS` with default key `0` (unassigned, user-bindable).
+Desktop `xclip` manual verification on fresh Geany 2.0 config (no manual rebinding):
+1. Restart Geany after installing with `./install.sh --prefix ~/.local`.
+2. Drag-select text in preview, press `Ctrl+Shift+Alt+C`, run `xclip -o -selection clipboard` -> outputs selected text.
+3. Press `Ctrl+Shift+Alt+A` then `Ctrl+Shift+Alt+C` -> `xclip -o -selection clipboard` outputs full preview text.
+4. Press `Ctrl+C` in editor -> normal editor copy.
 
-Desktop manual verification (`xclip`):
-1. Install and restart Geany, press `Ctrl+Shift+C` after selecting preview text → `xclip -o -selection clipboard` returns the selected text.
-2. Press `Ctrl+Shift+A` then `Ctrl+Shift+C` → `xclip -o -selection clipboard` returns the whole preview text.
-3. Editor `Ctrl+C` copies editor selection normally; Geany `Edit -> Preferences -> Keybindings` shows `Markdown Preview: ...` entries.
+### P33 Preferences entry path and theme default
 
-### P20 Context menu order
+Changes:
+- `plugin->info->name` set to `"Markdown Preview"` so Geany's Plugin Manager lists `Markdown Preview`; `plugin->funcs->configure` (`md_plugin_configure`) opens the plugin's own preferences GUI. README specifies exact entry **`Tools -> Plugin Manager -> Markdown Preview -> Preferences`** (ASCII and arrow forms).
+- `theme` default is `auto` (`Follow editor` index 2, `Light` index 0 -> `light`, `Dark` index 1 -> `dark`); OK/Apply writes `markdown.conf` immediately and updates preview. `md2html --theme light|dark|auto` supported (`auto` resolves to light in CLI).
 
-Command: `grep -n '_("Copy")\|_("Copy as Plain Text")\|_("Select All")' plugin/viewer.c` and runtime context-menu popup inspection.
-
-Real `grep -n` output (in exact source order):
-```
-391:  self->priv->ctx_copy_item = gtk_menu_item_new_with_label(_("Copy"));
-392:  self->priv->ctx_copy_plain_item = gtk_menu_item_new_with_label(_("Copy as Plain Text"));
-393:  self->priv->ctx_select_all_item = gtk_menu_item_new_with_label(_("Select All"));
-```
-Real test lines:
-- `repo test` `pass=490 fail=0` includes `p20` order checks and gray-out checks.
-- GLib runtime harness:
-```
-PASS: P20: context menu order is Copy, Copy as Plain Text, Select All
-```
-Copy and Copy as Plain Text are set insensitive (`has_sel` false) when there is no selection (verified in runtime tests inherited from P7/P20).
-
-### P21 Theme three-state light / dark / auto
-
-CLI commands:
+Commands:
 ```bash
 ./bin/md2html --standalone --theme light tests/cases/01-headings.md | grep 'body {' | head -1
 ./bin/md2html --standalone --theme dark tests/cases/01-headings.md | grep 'body {' | head -1
 ./bin/md2html --standalone --theme auto tests/cases/01-headings.md | grep 'body {' | head -1
 ```
-Real output:
+Real CLI body CSS output (light, dark, auto):
 ```
 body { font-family: sans-serif; font-size: 11pt; background-color: #ffffff; color: #000000; line-height: 1.6; }
 body { font-family: sans-serif; font-size: 11pt; background-color: #0d1117; color: #e6edf3; line-height: 1.6; }
 body { font-family: sans-serif; font-size: 11pt; background-color: #ffffff; color: #000000; line-height: 1.6; }
 ```
-Plugin runtime harness lines:
+GLib runtime harness lines:
 ```
+PASS: P33: Plugin Manager displays entry name Markdown Preview
 PASS: P21: old config without theme gets default auto, no crash
 PASS: P21: theme=light preview stays light and ignores [view] dark bg_color
 PASS: P21: theme=dark preview is dark
@@ -168,237 +120,205 @@ PASS: P21: explicit light not overridden by dark editor in light mode
 PASS: P21: theme=auto maps to dropdown index 2 (Follow editor)
 PASS: P21: preferences index 0 writes theme=light
 ```
-Also verified: missing `theme` defaults to `auto` (`theme=auto` in `DEFAULT_CONF`), dropdown labels `Light`/`Dark`/`Follow editor` map to indices 0/1/2 (`light`/`dark`/`auto`), `[view] bg_color` `#111111` never overrides explicit `light` background (`#ffffff` + `!important` rule).
+`make test` includes `p33-plugin-name`, `p33-readme-entry`, `p33-theme-auto-def`, `p33-cli-light`, `p33-cli-dark` (all passing in `pass=540 fail=0`).
 
-### P22 Preview search
+### P34 Code block Copy button truly works and shows feedback
 
-Commands: `grep -n 'md-searchbar\|mdPreviewSearchOpen\|md-search-nomatch' plugin/viewer.c` and runtime inspection of `markdown_viewer_get_html`.
+Changes:
+- `CODE_COPY_SCRIPT` uses capture-phase delegated click handler on `.code-copy-btn`, posts `{cmd:'copy', text}` to native `mdBridge` (`gtk_clipboard_set_text` on `GDK_SELECTION_CLIPBOARD`) and also runs synchronous hidden-textarea `execCommand('copy')` fallback, plus Clipboard API promise fallback.
+- Success shows `Copied!` with `.code-copy-ok` (green theme CSS) for 2000 ms then reverts; failure shows `Copy failed!` with `.code-copy-err` (red theme CSS) for 2000 ms then reverts. Works on unlabeled blocks and with `--no-highlight`.
+- Plugin preview injects localized labels (`__mdCopyLabels` via `_('Copy')`, `_('Copied!')`, `_('Copy failed!')`); msgids `Copied!` and `Copy failed!` are in `po/zh_CN.po` (verified by `run-tests.sh` and `msgfmt`/`msgcmp`).
 
-Real runtime harness output:
-```
-PASS: P22: preview contains top search bar JS/CSS
-PASS: P22: exported HTML stays clean of preview search UI
-```
-Injected JS implements: `input` event immediate search and `<mark class="md-search-hit">` wrapping, `Enter` next (`nextHit`), `Shift+Enter` previous (`e.shiftKey` -> `prevHit`), `Escape` (`Esc` alias) -> `window.mdPreviewSearchClose()` clearing marks and padding, `.md-search-nomatch` red visual cue and `0 / 0` count on zero matches, `e.stopPropagation()` so editor find never triggers. Opened via `Ctrl+Shift+F` keybinding (`window.mdPreviewSearchOpen()` JS call).
-
-### P23 Code block Copy buttons
-
-Commands: CLI checks in `make test` (golden `24-code-copy-btn` plus `p23-*` checks on labeled and unlabeled blocks) and native `mdBridge` message test.
-
-Real runtime harness output:
+Real runtime harness lines:
 ```
 PASS: P23: mdBridge copy message writes exact unescaped plain code text to system clipboard
+PASS: P34: preview injects localized Copy feedback labels and buttons
 ```
-Confirmed structure: every `<pre>` block (labeled or unlabeled) has `<button type="button" class="code-copy-btn">Copy</button>` outside `<pre>` inside `.code-block`; `.code-copy-btn` CSS colors differ between light and dark themes; script uses `mdBridge` in preview (`gtk_clipboard_set_text`) and browser clipboard fallback in exported HTML.
+`make test` checks passing: `p34-fb-ok`, `p34-fb-err`, `p34-fb-txt`, `p34-fb-errtxt`, `p34-po-ok`, `p34-po-err`, `p34-view-labels` plus core C unit assertions on `Copied!`, `Copy failed!`, `.code-copy-ok`, `.code-copy-err` in light CSS. Golden `24-code-copy-btn.html` and `04-code-fence.html` include the updated script.
 
-### P24 Task list checkbox writeback
+Desktop check: in Geany preview click any block's `Copy` -> button turns `Copied!` for ~2 s and reverts; `xclip -o -selection clipboard` prints that block's pure code text.
 
-Real runtime harness lines (bridge messages posted through real `WebKitUserContentManager` signal into unmodified `viewer.c` bridge handler, stub Scintilla implementing real target/undo messages on editor text buffer):
+### P35 Editor Join Lines (`Ctrl+J`)
+
+Changes and rules (all documented in README under "Editor Join Lines (`Ctrl+J`, P35)"):
+- Registered via `keybindings_register_plugin` with `GDK_KEY_j` + `GDK_CONTROL_MASK` (default `Ctrl+J`), user-rebindable in Keybindings (`Markdown Preview: Join Lines`).
+- Only `.md` / `.markdown` (case-insensitive) files or unsaved Markdown filetype buffers; non-Markdown callback returns `FALSE` without editing so Geany default behavior runs.
+- Pure libc core function `md_join_lines_text` handles trimming and single-space joining; last line without next is a no-op; blank lines skipped cleanly (all-blank -> empty); selection joins whole lines to `sel_end - 1` line (next line excluded when selection ends at its line start); applied inside Scintilla undo group so Ctrl+Z restores everything in one step.
+
+GLib runtime harness lines (invoking actual registered `markdown_editor_join_lines` callback):
 ```
-PASS: P24: clicking first task checkbox toggles source '- [ ]' to '- [x]' on matching line
-PASS: P24: preview refreshes immediately after task toggle
-PASS: P24: task toggle wrapped in Scintilla undo action
-PASS: P24: Scintilla undo restores checkbox state (undoable in editor)
-PASS: P24: task ordinal indexing skips non-task lines correctly
-PASS: P24: out-of-range task index ignored safely without modifying file
-PASS: P24: missing current document ignored safely
+PASS: P35: Join Lines registered as Geany keybinding (Ctrl+J)
+PASS: P35: Ctrl+J no selection joins current and next line with single space
+PASS: P35: Join Lines undoable via Scintilla undo action
+PASS: P35: multi-line selection joins selected lines into one line
+PASS: P35: selection ending at next line start excludes next line (boundary)
+PASS: P35: last line without next line is a no-op
+PASS: P35: non-Markdown Ctrl+J returns FALSE and leaves editor content unchanged
 ```
-Also `make test` checks source invariants (`SCI_BEGINUNDOACTION`, `SCI_ENDUNDOACTION`, `SCI_REPLACETARGET`, `SCI_POSITIONFROMLINE`, JS `removeAttribute('disabled')`). CLI output has no bridge scripts (static goldens unchanged for `08-tasklist.html`).
-
-### P25 Current section highlight
-
-Real runtime harness output:
+Pure core unit assertions: `tests/test-core-extra.c` runs 43 deterministic assertions total (including 5 `md_join_lines_text` cases), also run under ASan/UBSan with zero errors (`CORE UNIT ASSERTIONS PASSED: 43`).
+`make demo` real Join Lines outputs (verbatim):
 ```
-PASS: P25: preview contains TOC active-section highlight CSS/JS
-PASS: P25: export free of scroll-spy script
-```
-Preview JS listens to `window` `'scroll'` (rAF-throttled), computes current heading from `getBoundingClientRect().top <= 110`, marks matching `nav.toc` link with `.md-toc-active` (`font-weight: bold; text-decoration: underline; background: rgba(88,166,255,0.25)`). TOC clicks route through P14 `#anchor` in-page policy (JS `scrollIntoView` + `webkit_policy_decision_ignore`, verified in P14 runtime checks).
-
-### P26 Custom CSS (plugin side)
-
-Real runtime harness lines:
-```
-PASS: P26: custom CSS applied to live preview
-PASS: P26: custom CSS included in exported HTML
-PASS: P26: export with custom CSS byte-identical to md2html --css
-PASS: P26: preferences Custom CSS chooser populated from config
-PASS: P26: Clear button + OK clears custom_css config
-PASS: P26: unreadable custom CSS emits warning
-PASS: P26: preview continues rendering despite unreadable custom CSS
-```
-Also `make test` verifies `custom_css` in `[render]` (`custom-css` property), `gtk_file_chooser_unselect_all` Clear button, `g_warning` + continuing message in `load_user_css`, and CLI `--css` unchanged (`css-extra` and `p26-cli-css-intact` pass).
-
-### P27 GFM details (table alignment + footnotes)
-
-Commands: `bin/md2html tests/cases/25-table-align.md` and golden `26-footnote-bidir`, plus Python bidirectional/uniqueness checker in `make test` and `tests/test-core-extra.c` C checks.
-
-Real golden snippets (from `tests/cases/25-table-align.html` and `26-footnote-bidir.html`):
-```html
-<th align="left" style="text-align: left">Left</th>
-<th align="center" style="text-align: center">Center</th>
-<th align="right" style="text-align: right">Right</th>
-<th>Plain</th>
-```
-Footnote collision case (`# fn-1` heading with footnote `[^1]`): heading stays `<h1 id="fn-1">`, footnote `<li>` becomes `<li id="fn-1-2">`, references use `href="#fn-1-2"` with unique `id="fnref-1-1"`, `id="fnref-1-2"` and back links `href="#fnref-1-1"`, `href="#fnref-1-2"`; `uniq -d` on `id="..."` values is empty. Table alignment convention is documented in `README.md` ("Rendering and GFM Conventions").
-
-### P28 Performance and cache benchmark
-
-Command: `make bench` (and `tests/test-core-extra` run in `make test`).
-
-Real output:
-```
-Generated input: 1140893 bytes (~1 MiB), headings=2000
-Cold render ms for 1MB/2000 headings (3 runs): 62, 79, 79 (min=62 ms, max=79 ms)
-Repeated-title 1MB (slug dedup stress) cold render ms: 73
---out mode render ms: 72 (output size 1297150 bytes)
-CORE UNIT ASSERTIONS PASSED: 25
-CACHE TIMING: first_ms=58.475 cached_ms=0.162 hits=1 misses=1
-CACHE TIMING CHECK: PASS (cached faster than cold)
-BENCH SUMMARY: size_bytes=1140893 headings=2000 limit_ms=1500 cache_verified=1 result=PASS
-BENCH RESULT: PASS
-```
-All runs well under 1500 ms; cached render ~0.16 ms vs ~58 ms cold, cache hits/misses and invalidation verified by unit tests. `make test` also runs `tests/test-core-extra.c` (25 assertions).
-
-### P29 Plugin Tools menu items
-
-Real runtime harness lines:
-```
-PASS: P29: Refresh and Toggle Position items added to Tools menu
-PASS: P29: Refresh menu item immediately refreshes preview
-PASS: P29: Toggle Position switches view-pos and moves preview tab
-PASS: P29: toggled position persisted in markdown.conf [view] position
-PASS: P29: Preferences Position radio matches toggled position
-PASS: P29: second toggle restores original position
-```
-Both menu items appear in Geany Tools menu, trigger immediate refresh / position toggle, persist to `markdown.conf` `[view] position`, keep Preferences Position radio consistent, and have bindable Geany keybindings registered (default unbound `0`).
-
-### P30 Documentation / CI / Release
-
-- `README.md` (English) contains Feature Overview table, Keyboard Shortcuts table, full configuration table (all `[render]`/`[view]`/`[general]` keys including `custom_css` and `theme` three-state), Themes section, Custom CSS section, Troubleshooting.
-- `docs/ARCHITECTURE.md` synchronized for all P19-P31 internals and tooling.
-- `CHANGELOG.md` has English `## 0.4.3` entry; `plugin/config.h`, `plugin.c` metadata report `0.4.3`.
-- `.github/workflows/ci.yml` `plugin-with-gtk` job installs `libgtk-3-dev libwebkit2gtk-4.1-dev libgeany-dev gettext` and runs `make lint && make test && make plugin`.
-
-`make dist` real output:
-
-```
-DIST PACKAGE: /tmp/gm-dist-final/geany-markdown-0.4.3.tar.gz
-DIST SIZE: 226690 bytes
-DIST CHECK: PASS (excludes bin/build/.git, all required sources present)
+Join sample 1: 'alpha beta'
+Join sample 2: 'first line second line third line'
 ```
 
-### P31 Engineering verification targets
+### P36 More highlight languages
 
-- `make verify` runs two independent from-scratch temporary copies (`tar` copy excluding `bin`/`build`/`.git`/`locale`) and executes lint, build, `make test`, `tests/verify-behavior.sh` (deterministic assertions), `make bench`, `make demo`, `make dist` plus extraction and clean build from extracted tarball, and `make translations` in each run. It compares the two deterministic summary strings and exits 0 only if identical (exit non-zero on any failure). Full real output below.
-- `docs/VERIFICATION.md` is this file.
-- `make demo` uses samples covering empty, large, many-headings, table alignment, task lists, footnotes and multilingual/multi-language code blocks (full output below).
-- Four grouped commits (`P19`, `P20-P23`, `P24-P27`, `P28-P30`) each passed `make lint` and `make test` before committing (see Section 3).
-- Old test cases retained and assertions not weakened (`pass` grew from 384 to 490, core coverage from 82.35% to 84.47%).
+Added `lua` (with `--` line and `--[[ ]]` block comments; block checked before line comment in `highlight_code`), `toml`, `ini`, `dockerfile`/`docker` (case-insensitive instructions) in addition to existing `ruby`, `kotlin`, `swift`, `php`. Total 24 language families / 41 tags, still only `.tok-kw`/`.tok-str`/`.tok-com`, `--no-highlight` works. New golden `tests/cases/27-more-langs.md` + `.html` and per-language assertions in `run-tests.sh`, `verify-behavior.sh` and C unit tests.
 
-## 5. Full required command outputs (verbatim)
+Real CLI outputs (`bin/md2html` on one-line snippets per language):
+```
+$ for lua/toml/ini/dockerfile snippets through bin/md2html
+<div class="code-block"><div class="code-lang">lua</div><pre><code class="language-lua"><span class="tok-kw">local</span> x = <span class="tok-kw">true</span>
+<div class="code-block"><div class="code-lang">toml</div><pre><code class="language-toml">enabled = <span class="tok-kw">true</span>
+<div class="code-block"><div class="code-lang">ini</div><pre><code class="language-ini">active = <span class="tok-kw">yes</span>
+<div class="code-block"><div class="code-lang">dockerfile</div><pre><code class="language-dockerfile"><span class="tok-kw">FROM</span> alpine
+```
+`--no-highlight` tests (`p36-nohl-tok`, C unit check) confirmed `tok-kw` absent on new languages.
+
+### P37 Preview scroll -> editor sync (bidirectional, loop-safe, default on)
+
+Changes:
+- Existing `[render] scroll_sync` (editor -> preview) kept; new `[render] scroll_sync_back` default `true` plus Preferences `Preview Scroll Sync` checkbox (row 14).
+- Preview `scroll` posts `{cmd:'preview-scroll', ratio}` via `mdBridge` (throttled ~90 ms); C maps to editor line via `SCI_SETFIRSTVISIBLELINE` (or `SCI_VISIBLEFROMDOCLINE`) with 60 ms C throttle and +/-1 line tolerance.
+- Anti-loop: JS `window.__mdSuppressPreviewScroll` flag during programmatic `window.scrollTo` (+150 ms timer), C 200 ms ignore window after `last_prog_preview_ms`, and 150 ms suppression of editor -> preview JS right after `last_rev_sync_ms`.
+
+GLib runtime harness lines:
+```
+PASS: P37: preview scroll to 0.5 ratio scrolls editor to ~100th line
+PASS: P37: editor->preview suppressed right after preview->editor scroll
+PASS: P37: preview scroll echoes ignored within suppression window
+PASS: P37: scroll_sync_back=false disables preview->editor scroll sync
+```
+`make test` also checks `p37-*` source invariants (all passing).
+
+### P38 Local preview server (`md2html --serve PORT`)
+
+Implementation (`cli/md2html.c`, only libc/POSIX sockets): binds `htonl(INADDR_LOOPBACK)` on `127.0.0.1` only, prints `Serving on http://127.0.0.1:PORT/` to stdout, serves full `md_render_document_ex` HTML from fresh file read on `/`, injects script polling `/__md_version` (FNV-1a content token) every 700 ms and reloading on change, `Cache-Control: no-store`, 404 on unknown paths, 405 on non-GET/HEAD, `bind` error exit 1 on occupied port, arg errors exit 2, `SIGINT` via `sig_atomic_t` flag with 200 ms `select` timeout exits 0.
+
+Commands and real outputs:
+```bash
+python3 tests/test-serve.py ./bin/md2html
+```
+```
+SERVE CHECKS PASSED: 14
+```
+ASan + LeakSanitizer (`detect_leaks=1`) binary run (process exits 0 with zero leaks reported):
+```
+SERVE CHECKS PASSED: 14
+```
+`make test` and `verify-behavior.sh` also run `test-serve.py`. Cleanup of child processes and temp dirs is guaranteed by `finally` / `TemporaryDirectory`; no leftover server processes remain.
+
+### P39 Engineering delivery and documentation
+
+- `make verify` (`tests/verify.sh`): runs full acceptance twice in two separate `mktemp -d` directories populated by `tar` excluding `bin`/`build`/`.git`/`locale`: `make lint`, `make`, `make test` (includes `test-serve.py` and all goldens), `tests/verify-behavior.sh` (P19-P38 assertions including serve and core unit), `make bench`, extended `make demo` (into per-run temp dirs), `make dist` (`geany-markdown-0.4.4.tar.gz`) plus tarball extraction and `make lint` + `make` inside extracted source, and `make translations`. Compares canonical `VERIFY RUN k SUMMARY` strings for exact equality; any failure exits non-zero.
+- `make demo` (`tests/demo.sh`): covers empty document, large ~1 MB document, 2000 headings, aligned tables, task lists, footnotes (with id collision), multilingual/multi-language code blocks, custom CSS overlay (`custom.css` via `--css`), theme three-state (`light`, `dark`, `auto` outputs verified), preview search target and plugin search assets, code Copy buttons + `Copied!`/`Copy failed!` strings, `--no-highlight` and `--out` variants, plus live C `md_join_lines_text` Join Lines outputs. Asserts exact counts (13 HTML outputs, 8 `.md` inputs) and deterministic summary (`DEMO SUMMARY: files_rendered=13 fail=0 corpus_files=8 features=11`).
+- `README.md` and `docs/ARCHITECTURE.md` synchronized (all English; `README.zh-CN.md` updated separately as the only Chinese document); `CHANGELOG.md` has `## 0.4.4` in English; version is `0.4.4` everywhere.
+- CI `.github/workflows/ci.yml`: `core-cli-no-gtk` runs lint, build, `make test`, `make bench`, `make demo`; `plugin-with-gtk` installs GTK3/WebKitGTK 4.1/Geany dev packages and runs `make lint && make test && make plugin`, `make translations`, `make verify`.
+- Tests cover P32-P38; no old cases deleted and no assertions weakened (`pass` grew from 490 to 540; core line coverage grew from 84.47% to 84.86%).
+
+## 4. Full required verbatim command outputs
 
 ### `make lint`
 ```
 gcc -Icore -Ivendor/md4c -Iplugin -std=gnu99 -fsyntax-only -Wall -Wextra -Wpedantic -Werror core/markdown_render.c cli/md2html.c
 GTK/WebKit/Geany dev packages not found: skipping plugin lint (core/cli lint passed)
 ```
-Additional strict plugin lint with stub headers (same flags `-Wall -Wextra -Wpedantic -Werror` on all 4 `plugin/*.c`):
-```
-0 warnings across all 4 plugin files (command exited 0)
-```
+(Also ran identical `-Wall -Wextra -Wpedantic -Werror` syntax check on all 4 `plugin/*.c` with stub headers: exited 0 with zero warnings.)
 
 ### `make test` (tail)
 ```
 gcc -Icore -Ivendor/md4c -Iplugin -std=gnu99 -fsyntax-only -Wall -Wextra -Wpedantic -Werror core/markdown_render.c cli/md2html.c
 GTK/WebKit/Geany dev packages not found: skipping plugin lint (core/cli lint passed)
-pass=490 fail=0
+pass=540 fail=0
 ```
 
-### `make verify` (full output of a real run)
+### `make verify` (full real output)
 ```
 ==================== VERIFY RUN 1 ====================
 [run 1] lint and make: OK
-[run 1] make test: pass=490 fail=0
-[run 1] BEHAVIOR SUMMARY: shell_pass=39 core_unit_pass=25 fail=0
-Cold render ms for 1MB/2000 headings (3 runs): 58, 57, 57 (min=57 ms, max=58 ms)
-Repeated-title 1MB (slug dedup stress) cold render ms: 59
+[run 1] make test: pass=540 fail=0
+[run 1] BEHAVIOR SUMMARY: shell_pass=84 core_unit_pass=43 fail=0
+Cold render ms for 1MB/2000 headings (3 runs): 61, 61, 60 (min=60 ms, max=61 ms)
+Repeated-title 1MB (slug dedup stress) cold render ms: 62
 BENCH SUMMARY: size_bytes=1140893 headings=2000 limit_ms=1500 cache_verified=1 result=PASS
 BENCH RESULT: PASS
-empty                  in=        0 B  out=     1547 B  time=   1 ms
-large                  in=   868893 B  out=  1381833 B  time=  69 ms
-many-headings          in=    33893 B  out=   133747 B  time=   5 ms
-tables                 in=      274 B  out=     2232 B  time=   1 ms
-tasks                  in=      119 B  out=     2002 B  time=   1 ms
-footnotes              in=      143 B  out=     2123 B  time=   1 ms
-code-multilang         in=      499 B  out=     5030 B  time=   2 ms
-DEMO SUMMARY: files_rendered=10 fail=0 corpus_files=7
+empty                  in=        0 B  out=     1754 B  time=   1 ms
+large                  in=   868893 B  out=  1382040 B  time=  69 ms
+many-headings          in=    33893 B  out=   133954 B  time=   5 ms
+tables                 in=      274 B  out=     2439 B  time=   1 ms
+tasks                  in=      119 B  out=     2209 B  time=   1 ms
+footnotes              in=      143 B  out=     2330 B  time=   1 ms
+code-multilang         in=      499 B  out=     6180 B  time=   2 ms
+DEMO SUMMARY: files_rendered=13 fail=0 corpus_files=8 features=11
 DEMO RESULT: PASS
-DIST PACKAGE: /tmp/tmp.2o8pgxkKns/dist1/geany-markdown-0.4.3.tar.gz
-DIST SIZE: 226690 bytes
+DIST PACKAGE: /tmp/tmp.ln0ilVluGf/dist1/geany-markdown-0.4.4.tar.gz
+DIST SIZE: 261183 bytes
 DIST CHECK: PASS (excludes bin/build/.git, all required sources present)
-[run 1] dist tarball builds standalone from scratch (md2html 0.4.3): PASS
+[run 1] dist tarball builds standalone from scratch (md2html 0.4.4): PASS
 ==================== VERIFY RUN 2 ====================
 [run 2] lint and make: OK
-[run 2] make test: pass=490 fail=0
-[run 2] BEHAVIOR SUMMARY: shell_pass=39 core_unit_pass=25 fail=0
-Cold render ms for 1MB/2000 headings (3 runs): 60, 59, 59 (min=59 ms, max=60 ms)
-Repeated-title 1MB (slug dedup stress) cold render ms: 70
+[run 2] make test: pass=540 fail=0
+[run 2] BEHAVIOR SUMMARY: shell_pass=84 core_unit_pass=43 fail=0
+Cold render ms for 1MB/2000 headings (3 runs): 60, 62, 60 (min=60 ms, max=62 ms)
+Repeated-title 1MB (slug dedup stress) cold render ms: 62
 BENCH SUMMARY: size_bytes=1140893 headings=2000 limit_ms=1500 cache_verified=1 result=PASS
 BENCH RESULT: PASS
-empty                  in=        0 B  out=     1547 B  time=   1 ms
-large                  in=   868893 B  out=  1381833 B  time=  67 ms
-many-headings          in=    33893 B  out=   133747 B  time=   6 ms
-tables                 in=      274 B  out=     2232 B  time=   2 ms
-tasks                  in=      119 B  out=     2002 B  time=   1 ms
-footnotes              in=      143 B  out=     2123 B  time=   2 ms
-code-multilang         in=      499 B  out=     5030 B  time=   2 ms
-DEMO SUMMARY: files_rendered=10 fail=0 corpus_files=7
+empty                  in=        0 B  out=     1754 B  time=   1 ms
+large                  in=   868893 B  out=  1382040 B  time=  72 ms
+many-headings          in=    33893 B  out=   133954 B  time=   6 ms
+tables                 in=      274 B  out=     2439 B  time=   1 ms
+tasks                  in=      119 B  out=     2209 B  time=   1 ms
+footnotes              in=      143 B  out=     2330 B  time=   1 ms
+code-multilang         in=      499 B  out=     6180 B  time=   1 ms
+DEMO SUMMARY: files_rendered=13 fail=0 corpus_files=8 features=11
 DEMO RESULT: PASS
-DIST PACKAGE: /tmp/tmp.2o8pgxkKns/dist2/geany-markdown-0.4.3.tar.gz
-DIST SIZE: 226692 bytes
+DIST PACKAGE: /tmp/tmp.ln0ilVluGf/dist2/geany-markdown-0.4.4.tar.gz
+DIST SIZE: 261185 bytes
 DIST CHECK: PASS (excludes bin/build/.git, all required sources present)
-[run 2] dist tarball builds standalone from scratch (md2html 0.4.3): PASS
-VERIFY RUN 1 SUMMARY: make_test_pass=490 make_test_fail=0 lint=PASS behavior_shell=39 behavior_core_unit=25 bench=PASS demo_files=10 dist_build=PASS i18n=PASS
-VERIFY RUN 2 SUMMARY: make_test_pass=490 make_test_fail=0 lint=PASS behavior_shell=39 behavior_core_unit=25 bench=PASS demo_files=10 dist_build=PASS i18n=PASS
+[run 2] dist tarball builds standalone from scratch (md2html 0.4.4): PASS
+VERIFY RUN 1 SUMMARY: make_test_pass=540 make_test_fail=0 lint=PASS behavior_shell=84 behavior_core_unit=43 bench=PASS demo_files=13 dist_build=PASS i18n=PASS
+VERIFY RUN 2 SUMMARY: make_test_pass=540 make_test_fail=0 lint=PASS behavior_shell=84 behavior_core_unit=43 bench=PASS demo_files=13 dist_build=PASS i18n=PASS
 VERIFY CONSISTENCY: identical summaries across two runs
 VERIFY RESULT: PASS
 ```
 
-### `make bench` (full output)
+### `make bench` (full real output)
 ```
 Generated input: 1140893 bytes (~1 MiB), headings=2000
-Cold render ms for 1MB/2000 headings (3 runs): 62, 79, 79 (min=62 ms, max=79 ms)
-Repeated-title 1MB (slug dedup stress) cold render ms: 73
---out mode render ms: 72 (output size 1297150 bytes)
-CORE UNIT ASSERTIONS PASSED: 25
-CACHE TIMING: first_ms=58.475 cached_ms=0.162 hits=1 misses=1
+Cold render ms for 1MB/2000 headings (3 runs): 67, 75, 74 (min=67 ms, max=75 ms)
+Repeated-title 1MB (slug dedup stress) cold render ms: 75
+--out mode render ms: 85 (output size 1297357 bytes)
+CORE UNIT ASSERTIONS PASSED: 43
+CACHE TIMING: first_ms=59.928 cached_ms=0.140 hits=1 misses=1
 CACHE TIMING CHECK: PASS (cached faster than cold)
 BENCH SUMMARY: size_bytes=1140893 headings=2000 limit_ms=1500 cache_verified=1 result=PASS
 BENCH RESULT: PASS
 ```
 
-### `make demo` (full output; `DEMO_OUT_DIR=/tmp/gm-demo-final` set to use a fixed temp path)
+### `make demo` (full real output)
 ```
-Rendering sample corpus to /tmp/gm-demo-final/html ...
-empty                  in=        0 B  out=     1547 B  time=   7 ms
-large                  in=   868893 B  out=  1381833 B  time= 106 ms
-many-headings          in=    33893 B  out=   133747 B  time=  28 ms
-tables                 in=      274 B  out=     2232 B  time=  27 ms
-tasks                  in=      119 B  out=     2002 B  time=  29 ms
-footnotes              in=      143 B  out=     2123 B  time=  18 ms
-code-multilang         in=      499 B  out=     5030 B  time=  23 ms
-DEMO OUT DIR: /tmp/gm-demo-final
-DEMO SUMMARY: files_rendered=10 fail=0 corpus_files=7
+Rendering sample corpus to /tmp/geany-markdown-demo-ZQyDSX/html ...
+empty                  in=        0 B  out=     1754 B  time=   6 ms
+large                  in=   868893 B  out=  1382040 B  time= 105 ms
+many-headings          in=    33893 B  out=   133954 B  time=  26 ms
+tables                 in=      274 B  out=     2439 B  time=  20 ms
+tasks                  in=      119 B  out=     2209 B  time=  17 ms
+footnotes              in=      143 B  out=     2330 B  time=  18 ms
+code-multilang         in=      499 B  out=     6180 B  time=  17 ms
+Join sample 1: 'alpha beta'
+Join sample 2: 'first line second line third line'
+Demo preview-search and code-copy features verified (plugin assets + C core output)
+DEMO OUT DIR: /tmp/geany-markdown-demo-ZQyDSX
+DEMO SUMMARY: files_rendered=13 fail=0 corpus_files=8 features=11
 DEMO RESULT: PASS
 ```
 
-## 6. Deliverable summary for this round
+## 5. Commit history
 
-All P1-P18 behavior is preserved; P19-P31 are implemented and verified. For desktop confirmation with real GTK/WebKitGTK/Geany binaries, run:
-
+Round 5 work is committed on top of the previous four grouped commits; view with:
 ```bash
-./install.sh --prefix ~/.local
-# Fully quit Geany (File -> Quit, pgrep geany empty), then start Geany.
-# Select preview text, press Ctrl+Shift+C, then:
-xclip -o -selection clipboard
+git log --oneline -7
+git status
 ```
+Working tree is clean after committing (`.gitignore` ignores `/bin/`, `/build/`, `/locale/`, `*.tar.gz` and gcov artifacts). Prior four grouped commits (`2fc12a8`, `eae37ca`, `d0bb4c7`, `cf6b970`) were each verified via `git archive` clean extraction running `make lint` and `make test` (`pass=396`, `pass=431`, `pass=465`, `pass=490` respectively, all `fail=0`).

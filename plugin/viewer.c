@@ -66,10 +66,24 @@ struct _MarkdownViewerPrivate
   GtkWidget *ctx_select_all_item;
   GtkWidget *ctx_copy_plain_item;
   int applied_theme;
+  long last_prog_preview_ms;
+  long last_rev_sync_ms;
   gulong script_msg_handle;
   WebKitUserContentManager *um;
 };
 
+#ifndef SCI_GETLINECOUNT
+#define SCI_GETLINECOUNT 2154
+#endif
+#ifndef SCI_SETFIRSTVISIBLELINE
+#define SCI_SETFIRSTVISIBLELINE 2148
+#endif
+#ifndef SCI_GETFIRSTVISIBLELINE
+#define SCI_GETFIRSTVISIBLELINE 2152
+#endif
+#ifndef SCI_DOCLINEFROMVISIBLE
+#define SCI_DOCLINEFROMVISIBLE 2145
+#endif
 #ifndef SCI_STYLEGETBACK
 #define SCI_STYLEGETBACK 2019
 #endif
@@ -512,9 +526,9 @@ markdown_viewer_handle_key(MarkdownViewer *self, guint keyval, guint state)
 {
   g_return_val_if_fail(MARKDOWN_IS_VIEWER(self), FALSE);
 
-  if (!(state & GDK_CONTROL_MASK) || !(state & GDK_SHIFT_MASK))
+  if (!(state & GDK_CONTROL_MASK) || !(state & GDK_SHIFT_MASK) || !(state & GDK_MOD1_MASK))
     return FALSE;
-  if (state & (GDK_MOD1_MASK | GDK_SUPER_MASK | GDK_HYPER_MASK))
+  if (state & (GDK_SUPER_MASK | GDK_HYPER_MASK))
     return FALSE;
 
   switch (keyval) {
@@ -848,6 +862,87 @@ static gboolean match_task_line(const char *ls, size_t len, size_t *bracket_off)
   return TRUE;
 }
 
+static gdouble json_get_double_field(const gchar *json, const gchar *key, gboolean *found)
+{
+  *found = FALSE;
+  if (!json || !key)
+    return 0.0;
+  gchar *needle = g_strdup_printf("\"%s\"", key);
+  const gchar *p = strstr(json, needle);
+  g_free(needle);
+  if (!p)
+    return 0.0;
+  p = strchr(p, ':');
+  if (!p)
+    return 0.0;
+  p++;
+  while (*p == ' ' || *p == '\t')
+    p++;
+  gchar *end = NULL;
+  gdouble v = g_ascii_strtod(p, &end);
+  if (end == p)
+    return 0.0;
+  *found = TRUE;
+  return v;
+}
+
+static void handle_preview_scroll_to_editor(MarkdownViewer *self, gdouble ratio)
+{
+  if (!self->priv->conf ||
+      !markdown_config_get_bool(self->priv->conf, "scroll_sync_back", TRUE))
+    return;
+  if (!(ratio >= 0.0) || ratio != ratio)
+    ratio = 0.0;
+  if (ratio > 1.0)
+    ratio = 1.0;
+
+  long now_ms = (long) (g_get_monotonic_time() / 1000);
+  /* Anti-loop: ignore events echoing programmatic editor->preview scrolls for 200ms */
+  if (self->priv->last_prog_preview_ms > 0 &&
+      now_ms - self->priv->last_prog_preview_ms < 200)
+    return;
+  /* Throttle reverse updates to at most one per 60ms */
+  if (self->priv->last_rev_sync_ms > 0 &&
+      now_ms - self->priv->last_rev_sync_ms < 60)
+    return;
+
+  GeanyDocument *doc = document_get_current();
+  if (!DOC_VALID(doc) || !doc->file_type ||
+      g_strcmp0(doc->file_type->name, "Markdown") != 0)
+    return;
+  if (!doc->editor || !doc->editor->sci)
+    return;
+
+  ScintillaObject *sci = doc->editor->sci;
+  gint line_count = (gint) scintilla_send_message(sci, SCI_GETLINECOUNT, 0, 0);
+  if (line_count <= 1) {
+    self->priv->last_rev_sync_ms = now_ms;
+    return;
+  }
+  gint target_doc = (gint) (ratio * (gdouble)(line_count - 1) + 0.5);
+  if (target_doc < 0)
+    target_doc = 0;
+  if (target_doc > line_count - 1)
+    target_doc = line_count - 1;
+
+  gint first_vis = (gint) scintilla_send_message(sci, SCI_GETFIRSTVISIBLELINE, 0, 0);
+  gint first_doc = (gint) scintilla_send_message(sci, SCI_DOCLINEFROMVISIBLE, (unsigned long)first_vis, 0);
+  gint diff = target_doc - first_doc;
+  if (diff < 0)
+    diff = -diff;
+  if (diff <= 1) {
+    self->priv->last_rev_sync_ms = now_ms;
+    return; /* Already near target line; no need to fight */
+  }
+
+  gint target_vis = target_doc;
+#ifdef SCI_VISIBLEFROMDOCLINE
+  target_vis = (gint) scintilla_send_message(sci, SCI_VISIBLEFROMDOCLINE, (unsigned long)target_doc, 0);
+#endif
+  scintilla_send_message(sci, SCI_SETFIRSTVISIBLELINE, (unsigned long)target_vis, 0);
+  self->priv->last_rev_sync_ms = now_ms;
+}
+
 static void handle_task_toggle(MarkdownViewer *self, gint task_index, gboolean checked)
 {
   if (task_index < 0 || task_index > 1000000)
@@ -918,6 +1013,11 @@ static void on_md_bridge_message(WebKitUserContentManager *um, JSCValue *value, 
     if (text != NULL)
       gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), text, -1);
     g_free(text);
+  } else if (cmd && strcmp(cmd, "preview-scroll") == 0) {
+    gboolean found_r = FALSE;
+    gdouble ratio = json_get_double_field(msg, "ratio", &found_r);
+    if (found_r)
+      handle_preview_scroll_to_editor(self, ratio);
   } else if (cmd && strcmp(cmd, "task") == 0) {
     gboolean found_i = FALSE, found_c = FALSE;
     gint idx = json_get_int_field(msg, "index", &found_i);
@@ -1412,11 +1512,42 @@ inject_preview_search(MarkdownViewer *self, const gchar *full_html, int theme)
   return g_string_free(final_s, FALSE);
 }
 
+static gchar *local_replace_all(const gchar *src, const gchar *needle, const gchar *replacement)
+{
+  GString *out = g_string_new("");
+  const gchar *p = src;
+  gsize nl = strlen(needle);
+  while (*p) {
+    const gchar *hit = strstr(p, needle);
+    if (!hit)
+      break;
+    g_string_append_len(out, p, hit - p);
+    g_string_append(out, replacement);
+    p = hit + nl;
+  }
+  g_string_append(out, p);
+  return g_string_free(out, FALSE);
+}
+
 /* Inject task-list writeback and TOC active-section scroll-spy into preview HTML only. */
 static gchar *
 inject_preview_interactive(MarkdownViewer *self, const gchar *html)
 {
   (void) self;
+  gchar *labels_js = NULL;
+  {
+    gchar *ld = js_quote_fragment(_("Copy"));
+    gchar *lok = js_quote_fragment(_("Copied!"));
+    gchar *lerr = js_quote_fragment(_("Copy failed!"));
+    labels_js = g_strdup_printf("<script>window.__mdCopyLabels={d:\"%s\",ok:\"%s\",e:\"%s\"};</script>\n", ld, lok, lerr);
+    g_free(ld);
+    g_free(lok);
+    g_free(lerr);
+  }
+  gchar *loc_button = g_strdup_printf("<button type=\"button\" class=\"code-copy-btn\">%s</button>", _("Copy"));
+  gchar *localized_html = local_replace_all(html, "<button type=\"button\" class=\"code-copy-btn\">Copy</button>", loc_button);
+  g_free(loc_button);
+
   static const char *bundle =
     "<style>\n"
     "nav.toc a.md-toc-active { font-weight: bold; text-decoration: underline;"
@@ -1457,18 +1588,33 @@ inject_preview_interactive(MarkdownViewer *self, const gchar *html)
     "function onScroll(){if(ticking){return;}ticking=true;var run=function(){ticking=false;updateActive();};if(window.requestAnimationFrame){window.requestAnimationFrame(run);}else{setTimeout(run,50);}}\n"
     "window.addEventListener('scroll',onScroll,false);\n"
     "updateActive();\n"
+    "})();</script>\n"
+    "<script>(function(){\n"
+    "var lastSent=0,timer=null;\n"
+    "function postScroll(){if(window.__mdSuppressPreviewScroll){return;}var now=Date.now();\n"
+    "if(now-lastSent<90){if(!timer){timer=setTimeout(function(){timer=null;postScroll();},95);}return;}\n"
+    "lastSent=now;\n"
+    "try{if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.mdBridge){\n"
+    "var sh=document.documentElement.scrollHeight-window.innerHeight;var r=sh>0?(window.pageYOffset||document.documentElement.scrollTop||0)/sh:0;\n"
+    "if(r<0){r=0;}if(r>1){r=1;}window.webkit.messageHandlers.mdBridge.postMessage(JSON.stringify({cmd:'preview-scroll',ratio:r}));}}catch(e){}}\n"
+    "window.addEventListener('scroll',postScroll,false);\n"
     "})();</script>\n";
 
   GString *out = g_string_new("");
-  const char *close_b = strstr(html, "</body>");
+  const char *base_in = localized_html;
+  const char *close_b = strstr(base_in, "</body>");
   if (close_b) {
-    g_string_append_len(out, html, close_b - html);
+    g_string_append_len(out, base_in, close_b - base_in);
+    g_string_append(out, labels_js);
     g_string_append(out, bundle);
     g_string_append(out, close_b);
   } else {
-    g_string_append(out, html);
+    g_string_append(out, base_in);
+    g_string_append(out, labels_js);
     g_string_append(out, bundle);
   }
+  g_free(labels_js);
+  g_free(localized_html);
   return g_string_free(out, FALSE);
 }
 
@@ -1653,9 +1799,18 @@ markdown_viewer_sync_scroll(MarkdownViewer *self, gdouble ratio)
   else if (ratio > 1.0)
     ratio = 1.0;
 
+  {
+    long now_ms = (long) (g_get_monotonic_time() / 1000);
+    /* Avoid fighting a just-performed preview-initiated editor scroll */
+    if (self->priv->last_rev_sync_ms > 0 && now_ms - self->priv->last_rev_sync_ms < 150)
+      return;
+    self->priv->last_prog_preview_ms = now_ms;
+  }
   g_ascii_formatd(rbuf, sizeof(rbuf), "%.6f", ratio);
   script = g_strdup_printf(
-    "var ratio = %s; window.scrollTo(0, ratio * (document.documentElement.scrollHeight - window.innerHeight));",
+    "window.__mdSuppressPreviewScroll=true;"
+    "var ratio = %s; window.scrollTo(0, ratio * (document.documentElement.scrollHeight - window.innerHeight));"
+    "setTimeout(function(){window.__mdSuppressPreviewScroll=false;}, 150);",
     rbuf);
   webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(self), script, -1,
                                       NULL, NULL, NULL, NULL, NULL);

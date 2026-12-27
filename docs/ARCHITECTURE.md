@@ -45,7 +45,7 @@
    - Finds `<pre><code` blocks and emits them unchanged if they have no `class="language-...` (unlabeled indented/plain fences get **no** label).
    - Labeled blocks emit `<div class="code-block"><div class="code-lang">LANG</div>` followed by the exact original `<pre><code class="language-LANG">` opening tag, the body, and `</code></pre></div>`. The `<pre><code ...>` substring is therefore preserved verbatim.
    - When `do_highlight` is true (`MD_OPT_HIGHLIGHT`) and `LANG` is found in `LANGS`, the block body is entity-decoded and passed through `highlight_code` (only `.tok-kw`, `.tok-str`, `.tok-com` spans). Otherwise the body HTML is copied unchanged — so `--no-highlight` disables token spans while keeping labels and `language-*` classes.
-   - `LangDef` supports keywords, line comment prefix, block comment delimiters, and flags `HL_KW_ICASE` (SQL), `HL_BACKTICK` (markdown), and `HL_DIFF_LINES` (diff). Languages and aliases:
+   - `LangDef` supports keywords, line comment prefix, block comment delimiters, and flags `HL_KW_ICASE` (SQL), `HL_BACKTICK` (markdown), and `HL_DIFF_LINES` (diff). Languages and aliases (0.4.3 list; P36 adds lua/toml/ini/dockerfile in 0.4.4 — see 0.4.4 section):
      - Original six: `c`/`h`, `go`, `python`/`py`, `js`/`javascript`, `json`, `bash`/`sh`/`shell`
      - P5 additions: `rust`/`rs`, `java`, `css`, `sql`, `yaml`/`yml`, `xml`, `diff`/`patch`, `markdown`/`md`
      - P18 additions: `ts`/`typescript`, `cpp`/`c++`/`cc`/`cxx`, `html`/`htm`, plus bonus `ruby`/`rb`, `kotlin`, `swift`, `php`
@@ -152,12 +152,85 @@ In 0.4.2, preview handled plain `Ctrl+C`/`Ctrl+A` and `Ctrl+0`/`Ctrl+-`/`Ctrl+=`
   - Job `core-cli-no-gtk` on `ubuntu-latest` installs only `build-essential` and `gettext` (no GTK/WebKit dev packages) and runs `make lint`, `make`, `make test`.
   - Job `plugin-with-gtk` on `ubuntu-latest` installs `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libgeany-dev`, `gettext` and runs `make lint && make test && make plugin` (and `make translations`).
 
+## Architecture for 0.4.4 Additions (P32-P39)
+
+### Shortcut defaults and registration (`plugin.c`, `viewer.c`, P32, P33)
+
+- All six preview plugin keybindings (`KB_PREVIEW_COPY` .. `KB_PREVIEW_SEARCH`) are registered via `keybindings_register_plugin` with modifier mask `GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK` (Ctrl+Shift+Alt; `GDK_MOD1_MASK` is Alt in GDK3) and labels `_("Markdown Preview: ...")` (unchanged msgids so `.po` stays intact). Copy uses `GDK_KEY_c` (`Ctrl+Shift+Alt+C` — user confirmed manual `Ctrl+Shift+Alt+C` worked when `Ctrl+Shift+C` was stolen by a Geany factory binding). Search uses `GDK_KEY_f` with the same modifiers (`Ctrl+Shift+Alt+F` avoids Geany's `Ctrl+Shift+F` Find in Files).
+- `markdown_viewer_handle_key` fallback now requires all three modifiers: `if (!(state & GDK_CONTROL_MASK) || !(state & GDK_SHIFT_MASK) || !(state & GDK_MOD1_MASK)) return FALSE;` and only excludes `GDK_SUPER_MASK | GDK_HYPER_MASK` (Alt is allowed). Neither Geany keybinding callbacks nor fallback call `gtk_widget_is_focus` or block editor keys.
+- `plugin->info->name` is set to `"Markdown Preview"` so Geany Plugin Manager shows `Markdown Preview`, giving the exact preferences entry path `Tools -> Plugin Manager -> Markdown Preview -> Preferences` -> Geany calls `plugin->funcs->configure` (`md_plugin_configure`), which returns `markdown_config_gui` on the dialog and writes/saves on `"response"`. Module filename stays `markdown.so` (`active_plugins` uses filename). `theme` default `auto` unchanged from P21 and `md2html --theme light|dark|auto` supported.
+
+### Copy button copy path and feedback (P34)
+
+- Core `CODE_COPY_SCRIPT` (appended once when code blocks exist) installs a single capture-phase (`addEventListener('click', ..., true)`) delegated click listener on `.code-copy-btn` with `preventDefault()` + `stopPropagation()`.
+- On click: finds enclosing `.code-block` and `<pre>`, reads `code.textContent` (pure code, button is outside `<pre>`), remembers `btn.__mdOrig` initial label once per button, and calls `doCopy(btn, txt)`:
+  1. `try` posting `{cmd:'copy', text: txt}` to `window.webkit.messageHandlers.mdBridge` (`bridgeOk`). In plugin preview `on_md_bridge_message` decodes `"text"` and calls `gtk_clipboard_set_text` on `GDK_SELECTION_CLIPBOARD`.
+  2. Also runs `legacyCopy(txt)` (hidden fixed `<textarea>` offscreen + `select()` + `document.execCommand('copy')` returning boolean), returning `domOk`.
+  3. If `bridgeOk || domOk`, immediately `feedback(btn, true)` (synchronous `Copied!` — no waiting on promises). Otherwise if `navigator.clipboard.writeText` exists uses its `.then` success/failure callbacks; otherwise `feedback(btn, false)`.
+- `feedback(btn, ok)` sets label `L.ok` (`Copied!`) or `L.e` (`Copy failed!`), toggles `.code-copy-ok` (green themed) or `.code-copy-err` (red themed) classes in both `LIGHT_CSS`/`DARK_CSS` (`pointer-events: auto` and `z-index: 3` on `.code-copy-btn`), clears any previous timer on `btn.__mdTimer` and sets a 2000 ms `setTimeout` restoring `btn.__mdOrig` and removing both feedback classes.
+- `labels()` returns `window.__mdCopyLabels` when defined else `{d:'Copy',ok:'Copied!',e:'Copy failed!'}`. Plugin `inject_preview_interactive` prepends `window.__mdCopyLabels={d:"...",ok:"...",e:"..."}` (escaped via `js_quote_fragment` from `_('Copy')`, `_('Copied!')`, `_('Copy failed!')`) inside the body script area and also replaces initial `<button...>Copy</button>` text in preview HTML with localized `_('Copy')` via `local_replace_all`. New msgids added to `po/zh_CN.po` (Simplified Chinese translations for Copied! and Copy failed!).
+
+### Editor Join Lines (`plugin.c`, `core/markdown_render.c`, P35)
+
+- Registration: `keybindings_register_plugin(plugin, KB_EDITOR_JOIN_LINES, GDK_KEY_j, GDK_CONTROL_MASK, on_kb_shortcut, "markdown_editor_join_lines", _("Markdown Preview: Join Lines"))` (enum value appended before `KB_PREVIEW_COUNT`, existing IDs unchanged).
+- `on_kb_shortcut` case `KB_EDITOR_JOIN_LINES` directly returns `handle_editor_join_lines()` — returning **`FALSE`** for non-Markdown lets Geany continue to its default `Ctrl+J` handling, fulfilling "do not intercept on other filetypes".
+- `is_markdown_for_join(doc)`: requires `DOC_VALID(doc)`; with a filename, extension after last `.` must `g_ascii_strcasecmp` equal `.md` or `.markdown` (files without extension allowed only when `file_type->name` is `"Markdown"`); unnamed buffers require Markdown filetype.
+- `handle_editor_join_lines`:
+  - Reads `SCI_GETCHARACTERPOINTER`, `SCI_GETSELECTIONSTART`, `SCI_GETSELECTIONEND`, `SCI_GETLINECOUNT`.
+  - No selection (`sel_start == sel_end`): `first_line = SCI_LINEFROMPOSITION(sel_start)`; if `first_line >= line_count - 1` returns `TRUE` with zero edits (last-line no-op); else `last_line = first_line + 1`.
+  - With selection: `lo`/`hi` min/max bounds, `last_probe = hi - 1` (when `hi > lo`), `last_line = line_of(last_probe)` — naturally excludes next line if `sel_end` is at its column 0 start (the newline byte belongs to the previous line).
+  - `start_pos = SCI_POSITIONFROMLINE(first_line)`, `end_pos = SCI_GETLINEENDPOSITION(last_line)` (excludes trailing newline). Calls `md_join_lines_text(src + start_pos, end_pos - start_pos, &joined_len)`.
+  - `md_join_lines_text` splits span on `\n` (stripping trailing `\r`), strips trailing `' '`/`'\t'` from every line and also leading `' '`/`'\t'` for line index > 0, appends non-empty parts separated by single `' '` (skipping blank parts), writes `out_len` and returns malloc buffer.
+  - Replaces target range `[start_pos, end_pos)` via `SCI_BEGINUNDOACTION` / `SCI_SETTARGETSTART` / `SCI_SETTARGETEND` / `SCI_REPLACETARGET` (length `joined_len`) / `SCI_ENDUNDOACTION`, collapses selection to `start_pos + joined_len` via `SCI_SETSEL`, updates viewer markdown text via `markdown_viewer_set_markdown` for preview refresh, frees buffer and returns `TRUE`.
+
+### Additional languages (`core/markdown_render.c`, P36)
+
+- Added `lua` (`line_comment = "--"`, `block_start = "--[["`, `block_end = "]]"`), `toml` (`#` comment, `true/false`), `ini` (`;` comment, boolean keywords `yes/no/on/off/true/false`), `dockerfile`/`docker` (`#` comment, `HL_KW_ICASE` instruction keywords) to `LANGS` (now 41 entries = 24 language families with aliases).
+- `highlight_code` checks **block comments before line comments** so Lua `--[[ ... ]]` is matched as a block comment rather than swallowed as a `--` line comment; for languages with distinct prefixes (`//` vs `/*`) behavior is unchanged. All emit only `tok-kw`/`tok-str`/`tok-com` spans.
+
+### Reverse scroll sync and anti-loop (`plugin.c`, `viewer.c`, `conf.c`, P37)
+
+- `conf.c`: `[render]` `scroll_sync_back` boolean (default `TRUE` in `DEFAULT_CONF`, `markdown_config_get_bool`/`set_bool`, GObject property `scroll-sync-back`, Preferences row 14 `Preview Scroll Sync` check button `scroll_back_check` -> `scroll_back_on` in `on_dialog_response`; table now 15 rows). Existing `scroll_sync` untouched.
+- Preview JS: a dedicated `scroll` listener sends `{cmd:'preview-scroll', ratio}` via `mdBridge` every ~90 ms (with trailing timeout coalescing), skipping when `window.__mdSuppressPreviewScroll` is set. Ratio is `pageYOffset / (scrollHeight - innerHeight)` clamped to `[0, 1]`.
+- C handler `handle_preview_scroll_to_editor`:
+  - Checks `markdown_config_get_bool(conf, "scroll_sync_back", TRUE)` first (off returns immediately).
+  - Monotonic ms timestamps (`g_get_monotonic_time()/1000`): ignores events within **200 ms** after `last_prog_preview_ms` (set by `markdown_viewer_sync_scroll`); throttles to one accepted move per **60 ms** (`last_rev_sync_ms`).
+  - Maps `ratio` to `target_doc = round(ratio * (line_count - 1))` and compares with current `SCI_DOCLINEFROMVISIBLE` first visible line — skips if within ±1 line (no micro-jitter fighting). Otherwise converts via `SCI_VISIBLEFROMDOCLINE` (ifdef guard) and calls `SCI_SETFIRSTVISIBLELINE`, then records `last_rev_sync_ms = now_ms`.
+- Reverse guard in `markdown_viewer_sync_scroll` (editor → preview): if `now_ms - last_rev_sync_ms < 150` it returns early without emitting JS; otherwise sets `last_prog_preview_ms = now_ms` and emits:
+  `window.__mdSuppressPreviewScroll=true;var ratio = ...; window.scrollTo(0, ratio * (document.documentElement.scrollHeight - window.innerHeight));setTimeout(function(){window.__mdSuppressPreviewScroll=false;}, 150);`
+  (preserving the exact `window.scrollTo` expression). This forms a two-sided guard that breaks both directions of echo loops.
+
+### CLI local preview server (`cli/md2html.c`, P38)
+
+- Pure libc / POSIX sockets (`sys/socket.h`, `netinet/in.h`, `arpa/inet.h`, `sys/select.h`, `signal.h`, `unistd.h`) — compiles with `-std=gnu99 -Wall -Wextra -Wpedantic -Werror` zero warnings and links with existing libc command in `Makefile`.
+- `run_serve`:
+  - `socket(AF_INET, SOCK_STREAM, 0)` with `SO_REUSEADDR` set (fast restart across TIME_WAIT; still fails bind on active listeners).
+  - `sockaddr_in` with `sin_family = AF_INET`, `sin_addr.s_addr = htonl(INADDR_LOOPBACK)` (never wildcard) and `sin_port = htons(port)`. `bind` failure prints `cannot bind to 127.0.0.1:PORT: strerror(errno)` to stderr, closes fd and returns **1**. `listen` failure returns 1.
+  - `serve_set_sigint_flag` installs `SIGINT`/`SIGTERM` handlers via `sigaction` setting only `static volatile sig_atomic_t g_serve_stop` and ignores `SIGPIPE`.
+  - Prints `Serving on http://127.0.0.1:%d/` and `fflush(stdout)`.
+  - Loop `while (!g_serve_stop)` uses `select(lfd + 1, &rfds, ..., 200 ms timeout)` — `EINTR` continues, timeout wakes to re-check `g_serve_stop` → returns `0` on Ctrl+C within ~200 ms. Accepts one connection at a time, sets `SO_RCVTIMEO`/`SO_SNDTIMEO` 2 s on client socket, handles HTTP and `close(cfd)`.
+- `handle_client_conn`: reads headers up to 16 KB or `
+
+` (bounded loop, `EINTR` retry unless stopping), parses request method/path and strips query `?...`.
+  - `/__md_version` (and `/__version` alias): fresh `read_file` of input and FNV-1a 64-bit hex string (`content_version_hex`) as `text/plain; charset=utf-8` (`503`/unavailable token if file temporarily unreadable). Query strings `?t=...` stripped before routing.
+  - `/` and `/index.html`: `render_for_server` reads input fresh and calls `md_render_document_ex` (full standalone document with CLI options/theme/template/CSS — cache inside core handles identical content) and inserts a small `<script>` before `</body>` polling `/__md_version?t=...` via `XMLHttpRequest` every 700 ms, reloading only when version token changes and updating stored token `v` first. The script embeds the exact version of the content just rendered so first poll never reloads spuriously. Transient input read failure returns `503 Service Unavailable` without crashing server.
+  - Other paths → `404 Not Found`; non-GET/HEAD → `405 Method Not Allowed`. All responses include `Cache-Control: no-store`, `Connection: close`, exact `Content-Length`, and support `HEAD` (headers only). `send_all_bytes` loops on partial writes with `MSG_NOSIGNAL` (ifdef) and `EINTR` retry.
+- `main` parses `--serve PORT` strict integer 1–65535 (`strtol` with full-string check) and after parsing validates `input_path != NULL` and not combined with `--out` or `--watch` (violations exit `2`), then calls `run_serve` and returns its exit status.
+
+### Tooling and test extensions (P39)
+
+- `tests/test-core-extra.c`: grew from 25 to **43** deterministic `CHECK` assertions by adding P34 feedback string/CSS assertions, five `md_join_lines_text` cases (single space, indent/blank lines, all blank, single line, CRLF), eight per-language `tok-kw` assertions (`ruby`, `kotlin`, `swift`, `php`, `lua`, `toml`, `ini`, `dockerfile`), Lua block comment `tok-com` check, and `--no-highlight` on new languages. `make bench` and `verify-behavior.sh` and `run-tests.sh` run this binary so all suites cover these new unit cases.
+- `tests/test-serve.py` (stdlib Python3 only): tests argument exit codes (5 cases), real server startup and stdout address line, root full HTML + reload script, version endpoint, live file edit reflected in `/` HTML and changed version token, 404 then healthy `/`, occupied port non-zero exit with bind error, and `SIGINT` exit code `0`. Uses `TemporaryDirectory` and `finally` kill/wait guards so no process or temp files survive. Prints deterministic `SERVE CHECKS PASSED: 14`. Run by both `run-tests.sh` and `verify-behavior.sh` (its check count is added into `verify-behavior.sh`'s deterministic `shell_pass`).
+- `make demo` (`tests/demo.sh`): now generates 8 `.md` inputs (original 7 plus `search-target.md` with search keywords) and a `custom.css`, renders **13 HTML files** into `<out>/html/` (the previous 10 plus `tables-custom-css.html`, `theme-auto.html`, `search-target.html`), asserts exact counts (`files_rendered=13`, `corpus_files=8`), verifies custom CSS marker, light `#ffffff` vs dark `#0d1117` vs CLI auto `#ffffff` colors, search keyword presence, `Copied!`/`Copy failed!`/`code-copy-ok` strings, plugin `md-searchbar`/`mdPreviewSearchOpen` presence, and compiles/runs a tiny C program calling `md_join_lines_text` printing two real Join Lines sample strings (`alpha beta`, `first line second line third line`). Deterministic summary `DEMO SUMMARY: files_rendered=13 fail=0 corpus_files=8 features=11` is compared identically across `make verify` runs.
+- `make verify` (`tests/verify.sh`): same two independent from-scratch runs comparing deterministic `VERIFY RUN k SUMMARY` strings (now with updated `make test` pass count, `behavior_shell` count and `behavior_core_unit=43`, plus `make test` itself running `test-serve.py`), `make bench`, extended `make demo`, `make dist` (`geany-markdown-0.4.4.tar.gz` extracted and rebuilt with `make lint` + `make`), and `make translations`. All pass counts and flags in summaries are deterministic; wall-clock ms are printed as info only outside the compared strings.
+- CI: `core-cli-no-gtk` job (no GTK installed) runs `make lint`, `make`, `make test`, `make bench`, `make demo` (covers all new CLI/unit/serve tests); `plugin-with-gtk` job installs `libgtk-3-dev libwebkit2gtk-4.1-dev libgeany-dev gettext` and runs `make lint && make test && make plugin` plus `make verify` and `make translations`.
+
 ## Architecture for 0.4.3 Additions (P19-P31)
 
 ### Preview keybindings via Geany (`plugin.c`, P19)
 
 Geany's main-window plain-Ctrl accelerators intercept keys before composite WebView widgets reliably see them, and focus-based discrimination failed. Therefore:
-- `md_plugin_init` calls `keybindings_register_plugin` for six actions with `GDK_CONTROL_MASK | GDK_SHIFT_MASK` defaults and labels starting with `Markdown Preview: ` so they appear in Geany's Keybindings preferences and can be rebound by users:
+- `md_plugin_init` calls `keybindings_register_plugin` for six actions with `GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK` (Ctrl+Shift+Alt as of 0.4.4; two-modifier Ctrl+Shift in 0.4.3 had conflicts) defaults and labels starting with `Markdown Preview: ` so they appear in Geany's Keybindings preferences and can be rebound by users:
   - `KB_PREVIEW_COPY` (`GDK_KEY_c`): Copy selection
   - `KB_PREVIEW_SELECT_ALL` (`GDK_KEY_a`): Select all
   - `KB_PREVIEW_ZOOM_IN` (`GDK_KEY_plus`): Zoom in
@@ -166,7 +239,7 @@ Geany's main-window plain-Ctrl accelerators intercept keys before composite WebV
   - `KB_PREVIEW_SEARCH` (`GDK_KEY_f`): Search preview
 - Two menu commands (`KB_PREVIEW_MENU_REFRESH`, `KB_PREVIEW_MENU_TOGGLE_POS`, P29) are also registered with default key `0` (unassigned) so users can bind them without stealing defaults.
 - All keybinding callbacks point to `on_kb_shortcut(guint keyid)` (`GeanyKeyCallback`), which acts on `g_viewer` through viewer action methods (`markdown_viewer_do_copy`, `..._select_all`, `..._zoom_in/out/reset`, `..._open_search`, `do_refresh_now`, `do_toggle_pos`) and returns `TRUE` for handled IDs. They do not discriminate by focus — combos are deliberately distinct from editor shortcuts, and editor `Ctrl+C`/`Ctrl+A` are never touched.
-- The webview-local `key-press-event` / `GtkEventControllerKey` bindings remain attached only to the preview webview as fallback, but `markdown_viewer_handle_key` now requires **both** `GDK_CONTROL_MASK` and `GDK_SHIFT_MASK` (`if (!(state & GDK_CONTROL_MASK) || !(state & GDK_SHIFT_MASK)) return FALSE;`), so non-Shift bindings are completely removed.
+- The webview-local `key-press-event` / `GtkEventControllerKey` bindings remain attached only to the preview webview as fallback, but `markdown_viewer_handle_key` now requires `GDK_CONTROL_MASK`, `GDK_SHIFT_MASK` and (since 0.4.4) `GDK_MOD1_MASK` (`if (!(state & GDK_CONTROL_MASK) || !(state & GDK_SHIFT_MASK) || !(state & GDK_MOD1_MASK)) return FALSE;`), so non-Shift bindings are completely removed.
 - Context menu items are appended in exact order `Copy`, `Copy as Plain Text`, `Select All`; `ctx_copy_item` and `ctx_copy_plain_item` are set insensitive when no selection (`has_sel` false), while `ctx_select_all_item` stays sensitive.
 
 ### Theme three-state and color enforcement (P21)
@@ -259,4 +332,4 @@ After `add_heading_ids` and before TOC placeholder replacement:
 5. **Proportional scroll sync**: Scroll sync maps editor first visible line / total lines to document scroll ratio, which is approximate when blocks have very different rendered heights (large tables, images, long code blocks).
 6. **Link handling scope**: `mailto:` and other non-http schemes clicked in preview are ignored rather than opened externally (only `http(s)` opens via `gtk_show_uri*` per spec). Relative file links are intentionally ignored so the preview never navigates away.
 7. **Zoom rounding**: Zoom steps accumulate in 0.1 increments from the current zoom level rounded to tenths and clamp to 0.5–3.0; arbitrary zoom levels set externally are snapped to the nearest 0.1 on the next keyboard step.
-8. **Headless testing boundary**: This environment lacks GTK3/WebKitGTK/Geany development packages, so `make test` here lints `core/` and `cli/` and checks `plugin/` invariants statically (plus packaging and gettext tests). Full plugin runtime logic has additionally been exercised against real GLib/GObject with stub GTK/WebKit classes (85 runtime assertions including keyboard shortcuts, controller path, link policy decisions, zoom clamping and persistence, second init/cleanup cycle with zero GLib warnings, and gettext `zh_CN`/English switching), and `.so` linking was verified with stubs. Running `make lint` (with `plugin/`), `make plugin`, and `xclip -o -selection clipboard` on a machine with GTK3/WebKitGTK 4.1/Geany dev packages is covered by the CI `plugin-with-gtk` job and the manual steps above.
+8. **Headless testing boundary**: This environment lacks GTK3/WebKitGTK/Geany development packages, so `make test` here lints `core/` and `cli/` and checks `plugin/` invariants statically (plus packaging and gettext tests). Full plugin runtime logic has additionally been exercised against real GLib/GObject with stub GTK/WebKit classes (143 runtime assertions including keyboard shortcuts, controller path, link policy decisions, zoom clamping and persistence, second init/cleanup cycle with zero GLib warnings, and gettext `zh_CN`/English switching), and `.so` linking was verified with stubs. Running `make lint` (with `plugin/`), `make plugin`, and `xclip -o -selection clipboard` on a machine with GTK3/WebKitGTK 4.1/Geany dev packages is covered by the CI `plugin-with-gtk` job and the manual steps above.
